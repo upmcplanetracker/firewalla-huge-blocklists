@@ -8,6 +8,11 @@ Files in this Repository
 
 *   **`update_dns.sh`** – The main script that downloads, validates, and updates your blocklists. Auto-detects and converts multiple formats.
 *   **`blocklists.env`** – Your personal configuration file to define which lists to use. **This file is never overwritten by the script after creation.**
+*   **`tests/run_tests.sh`** – Test suite (unit tests plus end-to-end tests against a real Unbound). Not needed on the Firewalla.
+
+> **Upgrading from v2?** Two things changed that you have to do by hand, because the script never touches your `.env` or crontab on its own:
+> 1. **Fix your list URLs.** HaGeZi does not publish an `unbound/` format, so `.../unbound/pro.txt` and `.../unbound/ultimate.txt` have always returned 404, and the jsDelivr TIF URL fails once the file passes jsDelivr's 20 MB limit. Use the `wildcard/...-onlydomains.txt` URLs from the new [`blocklists.env`](blocklists.env).
+> 2. **Re-create the schedule** with `sudo /home/pi/update_dns.sh --install-cron`. Entries made with `sudo crontab -e` (as the old README said) are **wiped by Firewalla on every reboot/update**, which is the most likely reason your lists stopped updating. Run `sudo /home/pi/update_dns.sh --status` to see when each list was last updated.
 
 * * *
 
@@ -20,13 +25,14 @@ Critical: Before You Begin
 *   **App Stats:** Blocks from these external lists **will not** appear in your MSP/app "Blocked Flows" or stats. I do have CLI commands below that will show you live, past 1 hour, and past 7 day blocked sites.
 *   **App Toggles:** You cannot enable or disable these lists via the Firewalla interface. All management must be done via SSH.
 *   **DNS Booster:** You must keep the **DNS Booster ON** in the Firewalla app since it is required to intercept your traffic and hand it to Unbound.
-*   **Unbound:** You must be using Unbound as the DNS resolver. Please visit my [Firewalla Unbound Configuration repo](https://github.com/upmcplanetracker/firewalla-unbound-DoT-config) first to learn how to set the Unbound cache size.
+*   **Unbound:** You must be using Unbound as the DNS resolver. Please visit my [Firewalla Unbound DoT Configuration repo](https://github.com/upmcplanetracker/firewalla-unbound-DoT-config) first to learn how to set the Unbound cache size.
+*   **Works with the DoT config:** Both live in `unbound_local/`. Firewalla includes every file in that directory in alphabetical order and the DoT `unbound_custom.conf` ends inside a `forward-zone:` block, so every file this script generates starts with its own `server:` line. Blocks use `always_null`, which is what the DoT repo's `log-local-actions` monitoring commands look for. The script never edits your DoT settings.
 
 ### 2\. Format & Compatibility
 
-*   **Requirement:** You must use **Unbound-formatted** lists. The file must contain `local-zone:` entries.
-*   **Warning:** Standard "hosts" files (starting with `0.0.0.0` or `127.0.0.1`) **will break Unbound** if not converted. The script **automatically detects and converts** many common formats (see below).
-*   **IP-only lists are not supported** – Unbound requires domain names to block. The script will reject any list that doesn't contain valid domain names.
+*   Unbound needs `local-zone:` entries. The script **converts every supported format** (see below), so you can use the provider's smallest/most convenient format.
+*   Every entry is validated before it is written: anything that could stop Unbound from starting (quotes, spaces, empty labels, IP addresses, RPZ `@`/`NS` records) and reserved names (`localhost`, `local`, `broadcasthost`, `*.arpa`, …) are dropped.
+*   **IP-only lists are not supported** – Unbound requires domain names to block. A list with fewer than 100 valid domains is rejected.
 
 ### 3\. Supported Formats (Auto-Detected & Converted)
 
@@ -39,12 +45,10 @@ The script can automatically detect and convert the following formats to Unbound
 | Wildcard | `*.example.com` | Blocks entire domain and all subdomains |
 | Hosts File | `0.0.0.0 example.com` or `127.0.0.1 example.com` | Extracts domain names |
 | Adblock | <code>&#124;&#124;example.com^</code> | Used by uBlock Origin, Pi-hole, AdGuard |
-| DNSMasq | `address=/example.com/0.0.0.0` | Used by some router firmwares |
-| Plain Domains | `example.com` | One domain per line |
+| DNSMasq | `address=/example.com/0.0.0.0`, `local=/example.com/`, `server=/example.com/` | Used by some router firmwares |
+| Plain Domains | `example.com` | One domain per line (HaGeZi `wildcard/*-onlydomains.txt`) |
 
-If the script cannot detect the format, it will **skip** the list and continue with the next one, preventing Unbound from being broken.
-
-Unbound does not support IP only blocklists. This script will **skip** those to prevent Unbound from crashing.
+Formats are recognised line by line, so a list may even mix them. Adblock rules that are not whole-domain blocks (`||x.com/path`, `$third-party`, `@@` exceptions) and RPZ `rpz-passthru` allow entries are skipped. If a download yields too few valid domains, the list is **skipped** and its previous version stays active.
 
 ### 4\. Hardware Tiers & Memory
 
@@ -55,6 +59,8 @@ Large lists (~400k+ domains) consume significant RAM. Match your list choice to 
 | **Entry** | Purple SE | 16m / 32m | **Avoid Big Lists** (Use Light only/may want to stick with built in lists) |
 | **Mid** | Gold, Gold SE, Orange, Purple | 32m / 64m | Up to 100k domains |
 | **High** | Gold Plus, Gold Pro | 128m / 256m | 400k+ domains (Big/Ultimate) |
+
+Overlapping lists are de-duplicated: a domain is written only once, and a subdomain is dropped when its parent domain is already blocked (a `local-zone` blocks all subdomains). In testing, HaGeZi PRO + TIF medium + DoH + StevenBlack (678k domains) became 565k zones, and Unbound used about 250 MB RSS. The update also briefly starts a second, test Unbound with the same lists, so leave headroom for about twice that during an update.
 
 * * *
 
@@ -117,6 +123,8 @@ Download the pre-configured `blocklists.env` file from the repository:
     curl -o /home/pi/.firewalla/config/blocklists.env \
       https://raw.githubusercontent.com/upmcplanetracker/firewalla-huge-blocklists/main/blocklists.env
 
+**Already have a `blocklists.env` from an older version?** Compare it with the current [`blocklists.env`](blocklists.env) and replace any `hagezi/.../unbound/...` or `cdn.jsdelivr.net` URLs.
+
 #### Edit the .env file
 
 Whether you used Option A or B, edit the file to enable the lists you want:
@@ -127,21 +135,21 @@ Whether you used Option A or B, edit the file to enable the lists you want:
 
     LIST_NAME|URL|OUTPUT_FILE
 
-Each line defines one blocklist. To enable a list, remove the `#` at the start of its line. To disable a list, add a `#` to comment it out.
+Each line defines one blocklist. To enable a list, remove the `#` at the start of its line. To disable a list, add a `#` to comment it out. `OUTPUT_FILE` can be just a file name (`oisd_big.conf`) or a full path, but it must be inside `/home/pi/.firewalla/config/unbound_local/` and end in `.conf`. Lists higher in the file win when de-duplicating, so put your main list first.
 
 **Example with multiple lists enabled:**
 
     # OISD Big List (Recommended for High tier hardware)
-    oisd_big|https://big.oisd.nl/unbound|/home/pi/.firewalla/config/unbound_local/oisd_big.conf
+    oisd_big|https://big.oisd.nl/unbound|oisd_big.conf
     
-    # HaGeZi Pro List (auto-converts from Unbound format)
-    hagezi_pro|https://raw.githubusercontent.com/hagezi/dns-blocklists/main/unbound/pro.txt|/home/pi/.firewalla/config/unbound_local/hagezi_pro.conf
+    # HaGeZi Multi PRO (plain domains, without subdomains)
+    hagezi_pro|https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro-onlydomains.txt|hagezi_pro.conf
     
-    # HaGeZi TIF (Adblock format - auto-converts)
-    hagezi_tif|https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.txt|/home/pi/.firewalla/config/unbound_local/hagezi_tif.conf
+    # HaGeZi Threat Intelligence Feeds (plain domains)
+    hagezi_tif|https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif-onlydomains.txt|hagezi_tif.conf
     
     # Steven Black's Hosts File (hosts format - auto-converts)
-    stevenblack|https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts|/home/pi/.firewalla/config/unbound_local/stevenblack.conf
+    stevenblack|https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts|stevenblack.conf
 
 **Note:** The script automatically removes blocklist files that are no longer enabled in your `.env` file. If you comment out a list, its `.conf` file will be deleted on the next run.
 
@@ -154,13 +162,13 @@ Now run the script again to download all the lists you enabled:
 The script will:
 
 1.  Read your `.env` file
-2.  Download each enabled list
-3.  Auto-detect and convert the format (if needed)
-4.  Validate each file (checks for proper format, not HTML, etc.)
-5.  Install each list to the specified location
-6.  Create backups before replacing existing files
-7.  Remove any obsolete blocklist files no longer in `.env`
-8.  Clean up any old `include:` lines from your main local Unbound config
+2.  Download each enabled list. A failed download, an HTML error page, or a list that shrank by more than half is rejected, and **that list's previous version stays active**
+3.  Convert and validate every entry
+4.  De-duplicate across lists and drop subdomains that are already covered
+5.  Stop here if nothing changed (Unbound is not restarted, so its cache is kept)
+6.  Test the new configuration with a temporary Unbound on port 18953, the same check the [DoT README](https://github.com/upmcplanetracker/firewalla-unbound-DoT-config#test-the-config-before-restarting) describes. If it fails, nothing is changed
+7.  Install the files, remove lists that are no longer in `.env`, and clean up leftovers from older versions (redundant `include:` lines and backup files that Unbound was loading from `unbound_local/`)
+8.  Restart Unbound and check that a blocked domain really returns `0.0.0.0` on port 8953. If not, **everything is rolled back** automatically
 
 **Verify the files were created:**
 
@@ -187,53 +195,27 @@ Example configuration:
         # Do NOT add include: lines for blocklists here!
         # Firewalla loads all .conf files in unbound_local automatically.
 
-### Step 6: Restart & Test
+### Step 6: Check It Worked
 
-Restart Unbound to apply the changes:
+The script restarts Unbound itself when something changed. Check the result:
 
-    sudo systemctl restart unbound
+    sudo /home/pi/update_dns.sh --status
 
-**Verify Unbound is running:**
+### Step 7: Schedule Automatic Updates
 
-    sudo systemctl status unbound
+**Do not use `sudo crontab -e`.** Firewalla rebuilds the crontab on every reboot and update, so those entries silently disappear. Firewalla's persistent place for your own jobs is `/home/pi/.firewalla/config/user_crontab`, which is merged into `pi`'s crontab at boot. The script manages that for you:
 
-### Step 7: Schedule Automatic Updates with Cron
+    # Daily at 04:17 (default)
+    sudo /home/pi/update_dns.sh --install-cron
 
-The script can be scheduled to run automatically using cron. Here are several scheduling options:
+    # Or your own schedule (standard 5-field cron format)
+    sudo /home/pi/update_dns.sh --install-cron "30 3 * * 0"
 
-#### Option 1: Weekly Updates (Recommended)
+This writes the entry to `user_crontab`, activates it immediately in `pi`'s crontab (no Firewalla restart needed), and removes any old `update_dns.sh` entry from root's crontab. The job runs `sudo /home/pi/update_dns.sh --quiet`. Running it again replaces the schedule. To remove it:
 
-Update all lists every Sunday at midnight:
+    sudo /home/pi/update_dns.sh --remove-cron
 
-    sudo crontab -e
-
-Add this line:
-
-    0 0 * * 0 /home/pi/update_dns.sh
-
-#### Option 2: Daily Updates
-
-Update all lists every day at 2:00 AM:
-
-    0 2 * * * /home/pi/update_dns.sh
-
-#### Option 3: Multiple Times Per Week
-
-Update on Sunday, Wednesday, and Friday at midnight:
-
-    0 0 * * 0,3,5 /home/pi/update_dns.sh
-
-#### Option 4: Quiet Mode for Cron (Recommended)
-
-To reduce log noise, use the `--quiet` flag:
-
-    0 0 * * 0 /home/pi/update_dns.sh --quiet
-
-**Apply Changes:**
-
-To ensure the crontab is loaded and the network stack syncs correctly, restart your Firewalla service (will take 1-2 minutes for your internet to return):
-
-    sudo systemctl restart firewalla
+Daily is a good default: HaGeZi updates several times a day and OISD daily. When nothing changed, a run downloads and compares but does not restart Unbound.
 
 * * *
 
@@ -242,29 +224,42 @@ Script Features
 
 The `update_dns.sh` script includes several safety and convenience features:
 
-### Core Features
+### Safety
 
-*   **Automatic curl detection** – `curl` should be preinstalled but it if isn't the script will gracefully exit
-*   **Retry logic** – Retries download up to 3 times on failure
-*   **Multiple validation checks** – Validates file format, size, and content
-*   **Automatic rollback** – Restores previous config if update fails
-*   **Detailed logging** – Logs all activity to `/var/log/unbound_update.log`
-*   **Block count reporting** – Shows before/after domain counts for each list
-*   **Disk space check** – Warns if disk space is low (but doesn't fail)
-*   **Unbound verification** – Tests that Unbound restarts successfully
+*   **Last-good fallback** – a list that fails to download, returns HTML, has too few entries or shrinks by more than `MAX_SHRINK_PERCENT` (50%) keeps its previous version, so protection never drops
+*   **Strict validation** – nothing that could break Unbound's config is ever written
+*   **Config test before install** – a temporary Unbound must load the new files and actually block a test domain
+*   **Atomic install + automatic rollback** – if Unbound does not come back healthy and blocking, all files are restored and Unbound is restarted
+*   **DoT-safe** – every generated file has its own `server:` clause; `unbound_custom.conf` is never changed except to remove `include:` lines older versions added
+*   **Locking** – a manual run and the cron job never overlap
+*   **Respects the app** – if Unbound is not running (not selected in the app), the lists are installed but Unbound is not started
 
-### Format Support
+### Efficiency
 
-*   **Auto-detects and converts** 7 different formats to Unbound format
-*   **Skips unsupported formats** – Continues with next list if format is unknown
-*   **Prevents IP-only lists** – Rejects lists with only IP addresses (Unbound can't use them)
+*   **No pointless restarts** – Unbound restarts (and loses its cache) only when a list actually changed. `--force` overrides this
+*   **De-duplication and subdomain pruning** across all lists (`DEDUPE=false` to turn off)
 
-### Cleanup & Maintenance
+### Visibility
 
-*   **Removes obsolete blocklists** – Deletes `.conf` files that are no longer in your `.env`
-*   **Cleans up old `include:` lines** – Removes redundant includes from `unbound_custom.conf`
-*   **Safe deletion** – Only removes files marked as generated by the script
-*   **Log rotation** – Automatically configures daily log rotation (keeps 7 days)
+*   **`--status`** – when each list last updated successfully, its size, the last result, whether a schedule exists, and Unbound's memory use
+*   **Stale warnings** – the log warns when a list has not updated for `STALE_DAYS` (8) days
+*   **Exit status** – `0` success, `2` finished but some lists failed (previous versions kept), `1` error (nothing changed or rolled back)
+*   **Detailed logging** to `/var/log/unbound_update.log` (rotated weekly, 4 kept)
+
+### Options
+
+    sudo /home/pi/update_dns.sh --help
+
+| Option | What it does |
+| :--- | :--- |
+| `--dry-run` | Download, convert and run the config test, but change nothing |
+| `--quiet` | Log only to the log file (used by the cron job) |
+| `--force` | Re-install and restart even if nothing changed |
+| `--env FILE` | Use another `.env` file |
+| `--status` | Show list ages, schedule and Unbound status |
+| `--install-cron ["M H D M W"]` / `--remove-cron` | Manage the persistent schedule |
+
+Advanced settings are environment variables, e.g. `sudo MAX_SHRINK_PERCENT=80 /home/pi/update_dns.sh`: `MIN_ENTRIES`, `MAX_SHRINK_PERCENT`, `DEDUPE`, `BLOCK_ACTION` (`always_null`, `always_nxdomain`, `always_refuse`; keep `always_null` if you use the monitoring commands), `CONFIG_TEST`, `CONFIG_TEST_TIMEOUT`, `VERIFY_TIMEOUT`, `STALE_DAYS`, `MAX_RETRIES`, `RETRY_DELAY`. Downloaded lists are cached in `/home/pi/.firewalla/config/huge_blocklists/` together with the state file.
 
 * * *
 
@@ -277,7 +272,9 @@ Since Firewalla's DNS Booster intercepts DNS queries, you should test your block
 
 **Option 1: Query Unbound Directly (Most Reliable)**
 
-    nslookup ad.doubleclick.net 127.0.0.1
+Firewalla's Unbound listens on `127.0.0.1` port **8953** (port 53 is dnsmasq):
+
+    dig @127.0.0.1 -p 8953 ad.doubleclick.net +short
 
 **Option 2: Test a Domain That's Definitely in OISD**
 
@@ -291,10 +288,8 @@ Since Firewalla's DNS Booster intercepts DNS queries, you should test your block
     # See if a domain is in the list
     grep "doubleclick" /home/pi/.firewalla/config/unbound_local/oisd_big.conf
 
-**Success:** If querying Unbound directly, you should see `0.0.0.0` or `NXDOMAIN`.  
-**Failure:** If you see a real IP address, the blocklist is not loading correctly.
-
-> **Note:** If you see `connection refused` when querying `127.0.0.1`, this is normal on some Firewalla setups. Use Option 2 or 3 instead.
+**Success:** If querying Unbound directly, you should see `0.0.0.0`.  
+**Failure:** If you see a real IP address, the blocklist is not loading correctly (or the domain is not on your lists).
 
 ### Verify Blocklist is Loaded in Unbound
 
@@ -341,7 +336,7 @@ If Unbound fails to start after an update, your internet may stop working. Here'
 
 ### Option 1: Use the Script's Auto-Restore
 
-The script automatically creates backups before updating. If Unbound fails to restart, it will restore all backups automatically. Check the logs:
+The script tests every new configuration before installing it, and if Unbound still does not come back healthy it restores the previous files and restarts Unbound automatically. The previous versions of the last update are kept in `/home/pi/.firewalla/config/huge_blocklists/backup/`. Check the logs:
 
     tail -50 /var/log/unbound_update.log
 
@@ -349,9 +344,11 @@ The script automatically creates backups before updating. If Unbound fails to re
 
 If the script couldn't recover automatically:
 
-    # 1. Move all blocklist files out of the directory
+    # 1. Move all generated blocklist files out of the directory
+    #    (this leaves your DoT unbound_custom.conf in place)
     sudo mkdir /tmp/unbound_backup
-    sudo mv /home/pi/.firewalla/config/unbound_local/*.conf /tmp/unbound_backup/
+    grep -l "Generated by update_dns.sh" /home/pi/.firewalla/config/unbound_local/* \
+      | xargs -r sudo mv -t /tmp/unbound_backup/
     
     # 2. Restart Unbound (should start with default config)
     sudo systemctl restart unbound
@@ -432,12 +429,15 @@ The script will automatically delete the corresponding `.conf` file on the next 
 
 | List Name | URL | Size | Recommended Hardware |
 | :--- | :--- | :--- | :--- |
-| OISD Big | `https://big.oisd.nl/unbound` | ~400k+ | High |
-| HaGeZi Pro | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/unbound/pro.txt` | ~150k | Mid |
-| HaGeZi Ultimate | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/unbound/ultimate.txt` | ~500k+ | High |
-| HaGeZi TIF (Adblock) | `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.txt` | ~1.5M | High |
-| HaGeZi DoH (RPZ) | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/rpz/doh.txt` | ~3-5k | Any |
-| Steven Black's Hosts | `https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` | ~100k+ | Mid/High |
+| OISD Big | `https://big.oisd.nl/unbound` | ~250k+ | High |
+| HaGeZi Multi PRO | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro-onlydomains.txt` | ~230k | Mid |
+| HaGeZi Multi ULTIMATE | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/ultimate-onlydomains.txt` | ~280k | High |
+| HaGeZi TIF (full) | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif-onlydomains.txt` | ~800k+ | High |
+| HaGeZi TIF (medium) | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.medium-onlydomains.txt` | ~360k | Mid/High |
+| HaGeZi DoH/VPN/Proxy bypass | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/doh-vpn-proxy-bypass-onlydomains.txt` | ~20k | Any |
+| Steven Black's Hosts | `https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` | ~80k | Mid/High |
+
+HaGeZi publishes no Unbound format; the `wildcard/*-onlydomains.txt` files are the smallest equivalent because subdomains of listed domains are already removed.
 
 > **Note:** The OISD Light list is already built into Firewalla's standard protection (listed in the app as just OISD) and does not need to be added manually.
 
@@ -480,6 +480,14 @@ Check these common issues:
     # Check if there are empty domain entries in any file
     grep -E "local-zone:[[:space:]]*$" /home/pi/.firewalla/config/unbound_local/*.conf
 
+### A list shows "failed" in `--status`
+
+The previous version of that list is still active. The log says why:
+
+    grep -A3 "✗" /var/log/unbound_update.log | tail -20
+
+Common causes: the URL changed (the log prints a hint for known cases such as HaGeZi's non-existent `unbound/` folder and jsDelivr's size limit), the provider was briefly down, or the list really did shrink by more than 50% (raise `MAX_SHRINK_PERCENT` for one run if that was intended).
+
 ### The update script fails with "Download was empty"
 
     # Check your internet connection
@@ -516,26 +524,22 @@ Check these common issues:
 *   Check the URL is correct
 *   Some providers may have changed their URL format
 
-### Script not running from crontab
+### Lists are not updating automatically
 
-    # Test that the script works when run manually
-    sudo /home/pi/update_dns.sh
-    
-    # Check that the script has execute permissions
-    ls -l /home/pi/update_dns.sh
-    
-    # Use full path to script in crontab
-    0 0 * * 0 /home/pi/update_dns.sh
-    
-    # Check if logs show cron execution
-    grep update_dns /var/log/syslog
-    
-    # Use the absolute path to sudo in crontab if needed
-    0 0 * * 0 /usr/bin/sudo /home/pi/update_dns.sh --quiet
+    # Shows the schedule and when each list last updated
+    sudo /home/pi/update_dns.sh --status
 
-### Format detection error
+    # The persistent entry Firewalla merges into pi's crontab at boot
+    cat /home/pi/.firewalla/config/user_crontab
 
-If the script says "Unable to detect format", it means the list is in an unrecognized format. The script will skip it and continue. To fix:
+    # What is active right now
+    crontab -l
+
+If there is no entry, run `sudo /home/pi/update_dns.sh --install-cron`. Entries added with `sudo crontab -e` disappear on every reboot or Firewalla update.
+
+### "only N domains (minimum 100)"
+
+The download contained almost no valid domains, so the list was skipped and its previous version kept. To fix:
 
 1.  Check the URL is correct
 2.  Make sure the list contains domain names (not just IP addresses)
@@ -543,7 +547,7 @@ If the script says "Unable to detect format", it means the list is in an unrecog
 
 ### "Connection refused" when testing DNS
 
-This is normal on some Firewalla setups. DNS Booster handles queries differently. Use file-based verification instead:
+Make sure you query port 8953 (`dig @127.0.0.1 -p 8953 ...`). Port 53 on the Firewalla is dnsmasq, not Unbound. You can also verify the files directly:
 
     # Check if the blocklist has entries
     grep -c "local-zone:" /home/pi/.firewalla/config/unbound_local/oisd_big.conf
@@ -558,6 +562,10 @@ Monitoring
 
 ### Check Update History
 
+The quickest overview:
+
+    sudo /home/pi/update_dns.sh --status
+
 The script logs all activity to `/var/log/unbound_update.log`:
 
     # View the log
@@ -569,8 +577,8 @@ The script logs all activity to `/var/log/unbound_update.log`:
     # Check for errors
     grep ERROR /var/log/unbound_update.log
     
-    # See which lists were updated
-    grep "Processing list" /var/log/unbound_update.log
+    # See which lists were updated or failed
+    grep -E "✓ .*domains|✗" /var/log/unbound_update.log
 
 ### Monitor Memory Usage
 
@@ -590,7 +598,7 @@ External blocklists don't show in the Firewalla app, but you can count entries:
     done
     
     # Compare with previous counts from logs
-    grep "New block count" /var/log/unbound_update.log
+    grep "previously" /var/log/unbound_update.log
 
 View the top 40 weekly blocks:
 ```
@@ -634,6 +642,9 @@ If you need to update the script to a newer version:
     # Test the new version
     sudo /home/pi/update_dns.sh --dry-run
 
+    # Make sure the schedule uses the persistent user_crontab
+    sudo /home/pi/update_dns.sh --install-cron
+
 * * *
 
 Important Notes
@@ -646,7 +657,7 @@ Important Notes
 *   **Manual updates only** – these lists won't appear in the Firewalla app
 *   **Check logs** if something doesn't work – `/var/log/unbound_update.log`
 *   **Your .env file is safe** – the script will never overwrite it
-*   **Firewalla auto-loads all `.conf` files** – no `include:` lines needed
+*   **Firewalla auto-loads every file in `unbound_local/`** – no `include:` lines needed, and never keep backups there (Unbound would load them too)
 *   **The script auto-cleans up** old lists and redundant includes
 
 * * *
@@ -664,7 +675,7 @@ Additional Resources
 Contributing
 ------------
 
-Found a bug or have an improvement? Feel free to:
+Found a bug or have an improvement? Run the tests first (`sudo tests/run_tests.sh` on any Linux box with `unbound`, `dnsutils` and `python3`; `tests/run_tests.sh unit` needs nothing), then feel free to:
 
 *   Open an issue
 *   Submit a pull request
