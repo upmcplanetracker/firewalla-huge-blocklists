@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck unbound dnsutils
+          # The packaged service is not used; the tests run their own Unbound.
+          sudo systemctl disable --now unbound || true
+
+      - name: ShellCheck
+        run: shellcheck -x update_dns.sh tests/run_tests.sh
+
+      - name: Unit and end-to-end tests
+        run: sudo bash tests/run_tests.sh
