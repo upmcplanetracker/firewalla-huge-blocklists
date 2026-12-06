@@ -1,6 +1,8 @@
 Firewalla Unbound: Advanced Blocklist Integration (External Lists)
 ==================================================================
 
+please note- Claude opus 5.5 was used to improve the original script and documentation. 
+
 This configuration allows you to manually add massive, unsupported (for MSP lite users), third-party blocklists directly into Unbound on your Firewalla. Use this if you need "Big" or "Ultimate" protection that goes beyond the standard Firewalla-provided target lists.
 
 Files in this Repository
