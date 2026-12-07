@@ -1091,7 +1091,7 @@ restart_and_verify() {
         log "Unbound is running again with the previous lists"
     else
         log "FATAL: Unbound does not start even with the previous lists!"
-        log "  See 'Rescue Your Firewalla' in the README"
+        log "  See 'Rescue Your Firewalla' in docs/CONFIGURATION.md"
     fi
     return 1
 }
