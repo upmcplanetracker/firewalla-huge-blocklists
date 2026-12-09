@@ -20,7 +20,7 @@ SSH into the Firewalla:
 
 ```bash
 cd /home/pi
-curl -O https://raw.githubusercontent.com/upmcplanetracker/firewalla-huge-blocklists/main/update_dns.sh
+curl -fO https://raw.githubusercontent.com/upmcplanetracker/firewalla-huge-blocklists/main/update_dns.sh
 chmod +x update_dns.sh
 
 sudo ./update_dns.sh                                   # creates the blocklists.env template
@@ -30,7 +30,7 @@ sudo ./update_dns.sh --install-cron                    # daily updates (survives
 sudo ./update_dns.sh --status                          # check it worked
 ```
 
-The `.env` format is `LIST_NAME|URL|OUTPUT_FILE`, one list per line. Your `blocklists.env` is never overwritten. Every update is tested with a temporary Unbound first, a failed list keeps its previous version, and everything is rolled back if Unbound doesn't come back healthy.
+The `.env` format is `LIST_NAME|URL|OUTPUT_FILE`, one list per line. Your `blocklists.env` is never overwritten, and a typo in it never deletes a list. Every update is tested with a temporary Unbound first, a failed list keeps its previous version, and everything is rolled back if Unbound doesn't come back healthy. A run that gets killed half-way is cleaned up and finished by the next one.
 
 ## Documentation
 

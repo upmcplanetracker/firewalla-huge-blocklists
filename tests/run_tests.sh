@@ -152,6 +152,55 @@ EOF
     out=$(ENV_FILE="$tmp/bad.env"; UNBOUND_LOCAL_DIR=/x/unbound_local; UNBOUND_CUSTOM_CONF=/x/unbound_local/unbound_custom.conf; parse_env_file; echo "count=${#LIST_NAMES[@]} first=${LIST_OUTPUTS[0]}")
     check "env parser rejects bad names, paths outside unbound_local, reserved files and dupes" \
         grep -q "count=1 first=/x/unbound_local/good.conf" <<< "$out"
+    # shellcheck disable=SC2034  # read by the sourced parse_env_file
+    out=$(ENV_FILE="$tmp/bad.env"; UNBOUND_LOCAL_DIR=/x/unbound_local; UNBOUND_CUSTOM_CONF=/x/unbound_local/unbound_custom.conf; parse_env_file; echo "errors=$ENV_ERRORS")
+    check "env parser counts every rejected line" grep -q "errors=5" <<< "$out"
+
+    # A BOM from a Windows editor, quotes and backslashes in a URL (xargs
+    # used to mangle or reject these), and a hidden output name.
+    printf '\xEF\xBB\xBFbom|https://example.com/a.txt|bom.conf\n' > "$tmp/odd.env"
+    printf "quote|https://example.com/it's%%20a\\\\list.txt |quote.conf\n" >> "$tmp/odd.env"
+    printf 'hidden|https://example.com/a.txt|.hidden.conf\n' >> "$tmp/odd.env"
+    # shellcheck disable=SC2034  # read by the sourced parse_env_file
+    out=$(ENV_FILE="$tmp/odd.env"; UNBOUND_LOCAL_DIR=/x/unbound_local; UNBOUND_CUSTOM_CONF=/x/unbound_local/unbound_custom.conf; parse_env_file; echo "names=${LIST_NAMES[*]} url1=${LIST_URLS[1]} errors=$ENV_ERRORS")
+    check "env parser strips a UTF-8 BOM" grep -q "names=bom quote" <<< "$out"
+    check "env parser keeps quotes and backslashes in URLs" grep -qF "url1=https://example.com/it's%20a\\list.txt errors" <<< "$out"
+    check "env parser rejects hidden output files (Unbound would never load them)" grep -q "errors=1" <<< "$out"
+
+    # Single labels would block a whole TLD (also what a line cut short by a
+    # truncated download looks like).
+    printf 'com\nzip\nreal.example\n' > "$tmp/tld.txt"
+    normalise_to_domains "$tmp/tld.txt" "$tmp/tld.out" > /dev/null
+    check "single-label entries (whole TLDs) are rejected by default" bash -c "[ \"\$(cat '$tmp/tld.out')\" == real.example ]"
+    ALLOW_TLD=true normalise_to_domains "$tmp/tld.txt" "$tmp/tld.out" > /dev/null
+    check "ALLOW_TLD=true keeps single-label entries" grep -qx zip "$tmp/tld.out"
+
+    # A failing awk/sort (disk full) must be reported, not yield a
+    # truncated list.
+    if normalise_to_domains "$tmp/tld.txt" "$tmp/missing-dir/out" > /dev/null 2>&1; then
+        fail "normaliser reports a failed write"
+    else
+        pass "normaliser reports a failed write"
+    fi
+
+    # The state file is pi-owned but read by root in arithmetic: values
+    # must never be evaluated as code.
+    # shellcheck disable=SC2016  # literal payload
+    printf 'evil|a[$(touch %s/pwned)]|5|0|ok\n#run|$(touch %s/pwned2)|ok\n' "$tmp" "$tmp" > "$tmp/state"
+    # shellcheck disable=SC2034  # read by the sourced load_state
+    out=$(STATE_FILE="$tmp/state"; load_state; echo "s=${STATE_SUCCESS[evil]} r=$STATE_LAST_RUN"; (( STATE_SUCCESS[evil] + 1 )))
+    check "corrupt state values are treated as 0, never evaluated" \
+        bash -c "grep -q 's=0 r=0' <<< '$out' && [ ! -e '$tmp/pwned' ] && [ ! -e '$tmp/pwned2' ]"
+
+    # atomic_copy never leaves a visible partial file.
+    echo old > "$tmp/target.conf"
+    if atomic_copy "$tmp/nope" "$tmp/target.conf" 2>/dev/null; then
+        fail "atomic_copy fails cleanly for an unreadable source"
+    else
+        pass "atomic_copy fails cleanly for an unreadable source"
+    fi
+    check "atomic_copy leaves the old file and no temp file behind" \
+        bash -c "[ \"\$(cat '$tmp/target.conf')\" == old ] && [ -z \"\$(ls -A '$tmp' | grep '\\.tmp\\.')\" ]"
 
     rm -rf "$tmp"
 }
@@ -168,6 +217,8 @@ e2e_cleanup() {
     if [[ -n "$E2E" && -f "$E2E/unbound.pid" ]]; then
         kill "$(cat "$E2E/unbound.pid")" 2>/dev/null
     fi
+    # shellcheck disable=SC2046  # one PID per word
+    [[ -n "$E2E" ]] && kill $(test_unbound_pids) 2>/dev/null
     [[ -n "$E2E" && -z "${KEEP:-}" ]] && rm -rf "$E2E"
 }
 
@@ -238,6 +289,9 @@ forward-zone:
     forward-first: yes
     forward-tls-upstream: yes
     forward-addr: 1.1.1.1@853#cloudflare-dns.com
+
+# Back to server: so files included after this one parse correctly.
+server:
 EOF
 
     # systemctl stub driving a real Unbound.
@@ -272,9 +326,24 @@ user=root
 [[ "\$1" == "-u" ]] && { user="\$2"; shift 2; }
 f="$E2E/cron/\$user"
 case "\$1" in
-  -l) [[ -f "\$f" ]] && cat "\$f" || { echo "no crontab for \$user" >&2; exit 1; } ;;
+  -l) [[ -f "$E2E/cron/FAIL_READ" ]] && { echo "crontab: cannot open spool" >&2; exit 1; }
+      [[ -f "\$f" ]] && cat "\$f" || { echo "no crontab for \$user" >&2; exit 1; } ;;
   -) cat > "\$f.tmp" && mv -f "\$f.tmp" "\$f" ;;
 esac
+EOF
+    # sync stub: with kill_on_sync present, SIGKILL the script at the end of
+    # install_changes (files installed, Unbound not yet restarted).
+    cat > "$E2E/bin/sync" << EOF
+#!/bin/bash
+if [[ -f "$E2E/kill_on_sync" ]]; then rm -f "$E2E/kill_on_sync"; kill -9 \$PPID; fi
+exit 0
+EOF
+    # dig wrapper: with slow_dig present, queries to the test port hang, so
+    # a run can be interrupted while its test Unbound is up.
+    cat > "$E2E/bin/dig" << EOF
+#!/bin/bash
+[[ -f "$E2E/slow_dig" && "\$*" == *18953* ]] && sleep 3
+exec $(command -v dig) "\$@"
 EOF
     chmod +x "$E2E/bin/"*
 
@@ -288,13 +357,39 @@ EOF
 
 # run_script ARGS... - run update_dns.sh against the test tree; sets RC.
 run_script() {
+    start_script "$@"
+    wait "$SCRIPT_PID"
+    RC=$?
+}
+
+# start_script ARGS... - like run_script, in the background; sets SCRIPT_PID.
+start_script() {
     env PATH="$E2E/bin:$PATH" NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost" \
         FW_HOME="$E2E/fw" UNBOUND_BIN=/usr/sbin/unbound \
         LOG_FILE="$E2E/update.log" LOCK_FILE="$E2E/update.lock" \
         FILE_OWNER="$(id -u):$(id -g)" RETRY_DELAY=0 MAX_RETRIES=1 \
         VERIFY_TIMEOUT=30 CONFIG_TEST_TIMEOUT=30 \
-        bash "$SCRIPT" "$@" > "$E2E/last_run.out" 2>&1
-    RC=$?
+        bash "$SCRIPT" "$@" > "$E2E/last_run.out" 2>&1 &
+    SCRIPT_PID=$!
+}
+
+# test_unbound_pids - test Unbounds started by update_dns.sh in the tree.
+test_unbound_pids() {
+    local p
+    for p in /proc/[0-9]*; do
+        tr '\0' ' ' 2>/dev/null < "$p/cmdline" | grep -q "$E2E/fw/tmp/unbound_update.*/conftest/unbound.conf" \
+            && echo "${p#/proc/}"
+    done
+    return 0
+}
+
+# wait_for_test_unbound - wait (max 20s) until a test Unbound is running.
+wait_for_test_unbound() {
+    for _ in $(seq 1 100); do
+        [[ -n "$(test_unbound_pids)" ]] && return 0
+        sleep 0.2
+    done
+    return 1
 }
 
 live_pid() { cat "$E2E/unbound.pid" 2>/dev/null; }
@@ -438,9 +533,77 @@ EOF
     check "failed restart: files rolled back" cmp -s "$E2E/a_before" "$LOCAL/a_list.conf"
     check "failed restart: Unbound running again" "$E2E/bin/systemctl" is-active
     check "failed restart: blocking works after rollback" [ "$(lookup ads7.example)" == "0.0.0.0" ]
+    check "failed restart: no pending-install marker left" [ ! -e "$E2E/fw/config/huge_blocklists/install.pending" ]
     rm -f "$E2E/fail_restarts"
+    pid1=$(live_pid)
     run_script
-    check "after rollback: next run installs the change" [ "$(lookup newads.example)" == "0.0.0.0" ]
+    check "after rollback: identical update is not retried" \
+        bash -c "[ $RC -eq 1 ] && grep -q 'Identical to the update that was rolled back' '$E2E/last_run.out'"
+    check "after rollback: live Unbound not restarted for it" [ "$(live_pid)" == "$pid1" ]
+    run_script --force
+    check "after rollback: --force installs the change" [ "$(lookup newads.example)" == "0.0.0.0" ]
+    check "after success: rolled-back marker cleared" [ ! -e "$E2E/fw/config/huge_blocklists/rolled_back.sum" ]
+
+    # --- 9b. run SIGKILLed after installing, before restarting ---------------
+    echo "killed.example" >> "$E2E/www/a.txt"
+    touch "$E2E/kill_on_sync"
+    run_script
+    check "SIGKILL mid-install: run died" [ "$RC" -eq 137 ]
+    check "SIGKILL mid-install: pending marker left" [ -e "$E2E/fw/config/huge_blocklists/install.pending" ]
+    run_script
+    check "after SIGKILL: next run restores, then reinstalls" \
+        bash -c "[ $RC -eq 0 ] && grep -q 'interrupted while installing' '$E2E/last_run.out'"
+    check "after SIGKILL: new list live" [ "$(lookup killed.example)" == "0.0.0.0" ]
+    check "after SIGKILL: pending marker cleared" [ ! -e "$E2E/fw/config/huge_blocklists/install.pending" ]
+
+    # --- 9c. run SIGKILLed during the config test ---------------------------
+    echo "killed2.example" >> "$E2E/www/a.txt"
+    touch "$E2E/slow_dig"
+    start_script
+    wait_for_test_unbound
+    kill -9 "$SCRIPT_PID"; wait "$SCRIPT_PID" 2>/dev/null
+    rm -f "$E2E/slow_dig"
+    sleep 4   # let the orphaned (slowed-down) dig finish; it holds the lock fd
+    check "SIGKILL in config test: test Unbound left behind" [ -n "$(test_unbound_pids)" ]
+    # A v3.0-style partial temp file that Unbound would load as config.
+    printf '# Generated by update_dns.sh - DO NOT EDIT MANUALLY\nserver:\n    local-zone: "trunc' > "$LOCAL/a_list.conf.tmp.4242"
+    run_script
+    check "after SIGKILL in test: next run succeeds" [ "$RC" -eq 0 ]
+    check "after SIGKILL in test: stale test Unbound stopped" [ -z "$(test_unbound_pids)" ]
+    check "after SIGKILL in test: stale work dir removed" \
+        [ "$(find "$E2E/fw/tmp" -maxdepth 1 -name 'unbound_update.*' | wc -l)" -eq 0 ]
+    check "after SIGKILL in test: partial temp file removed" [ ! -e "$LOCAL/a_list.conf.tmp.4242" ]
+    check "after SIGKILL in test: update applied" [ "$(lookup killed2.example)" == "0.0.0.0" ]
+
+    # --- 9d. SIGHUP (SSH session dropped) does not abort the update ---------
+    echo "hup.example" >> "$E2E/www/a.txt"
+    touch "$E2E/slow_dig"
+    start_script
+    wait_for_test_unbound
+    kill -HUP "$SCRIPT_PID"
+    wait "$SCRIPT_PID"; RC=$?
+    rm -f "$E2E/slow_dig"
+    check "SIGHUP: run completes" [ "$RC" -eq 0 ]
+    check "SIGHUP: update applied" [ "$(lookup hup.example)" == "0.0.0.0" ]
+
+    # --- 9e. a typo in blocklists.env never deletes a list ------------------
+    cp "$E2E/fw/config/blocklists.env" "$E2E/env.good"
+    sed -i 's/^list_b|http/list_b|htp/' "$E2E/fw/config/blocklists.env"
+    run_script
+    check "env typo: exit 2 and reported" bash -c "[ $RC -eq 2 ] && grep -q 'invalid line' '$E2E/last_run.out'"
+    check "env typo: list file kept" [ -e "$LOCAL/zz_list.conf" ]
+    check "env typo: list still blocking" [ "$(lookup trk5.example)" == "0.0.0.0" ]
+    check "env typo: cached copy kept" [ -s "$E2E/fw/config/huge_blocklists/cache/list_b.domains" ]
+    cp "$E2E/env.good" "$E2E/fw/config/blocklists.env"
+
+    # --- 9f. changed URL is a different list: no shrink check ---------------
+    make_hosts "$E2E/www/a_small.txt" 120 small
+    sed -i 's|/a.txt|/a_small.txt|' "$E2E/fw/config/blocklists.env"
+    run_script
+    check "URL change: smaller replacement list accepted" \
+        bash -c "[ $RC -eq 0 ] && grep -q 'URL changed' '$E2E/last_run.out' && [ \"\$(dig +short -p 8953 @127.0.0.1 small7.example)\" == 0.0.0.0 ]"
+    cp "$E2E/env.good" "$E2E/fw/config/blocklists.env"
+    run_script
 
     # --- 10. list removed from .env -----------------------------------------
     sed -i 's/^list_b/# list_b/' "$E2E/fw/config/blocklists.env"
@@ -488,6 +651,16 @@ EOF
     run_script --remove-cron
     check "remove-cron: entries gone, other jobs kept" \
         bash -c "! grep -q update_dns.sh '$E2E/fw/config/user_crontab' '$E2E/cron/pi' && grep -q other.sh '$E2E/cron/pi'"
+
+    # crontab -l failing for another reason than "no crontab" must never be
+    # taken as an empty crontab and written back over Firewalla's jobs.
+    touch "$E2E/cron/FAIL_READ"
+    run_script --install-cron
+    rm -f "$E2E/cron/FAIL_READ"
+    check "unreadable live crontab: left untouched" \
+        bash -c "grep -q other.sh '$E2E/cron/pi' && ! grep -q update_dns.sh '$E2E/cron/pi'"
+    check "unreadable live crontab: persistent entry still saved" grep -q update_dns.sh "$E2E/fw/config/user_crontab"
+    check "user_crontab: no temp files left" [ -z "$(find "$E2E/fw/config" -maxdepth 1 -name '.user_crontab.*')" ]
 
     if (( FAIL > 0 )); then
         echo "--- last run output ---"
