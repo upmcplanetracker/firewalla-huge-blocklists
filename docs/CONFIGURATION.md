@@ -81,8 +81,9 @@ Download the enhanced update script directly to your Firewalla:
     # Navigate to your home directory
     cd /home/pi
     
-    # Download the script from this repository
-    curl -O https://raw.githubusercontent.com/upmcplanetracker/firewalla-huge-blocklists/main/update_dns.sh
+    # Download the script from this repository (-f: fail on an HTTP error
+    # instead of saving the error page as the script)
+    curl -fO https://raw.githubusercontent.com/upmcplanetracker/firewalla-huge-blocklists/main/update_dns.sh
     
     # Make it executable
     chmod +x /home/pi/update_dns.sh
@@ -115,8 +116,8 @@ Download the pre-configured `blocklists.env` file from the repository:
     # Create the directory if it doesn't exist
     mkdir -p /home/pi/.firewalla/config
     
-    # Download the .env file
-    curl -o /home/pi/.firewalla/config/blocklists.env \
+    # Download the .env file (-f: no error page saved as your config)
+    curl -fo /home/pi/.firewalla/config/blocklists.env \
       https://raw.githubusercontent.com/upmcplanetracker/firewalla-huge-blocklists/main/blocklists.env
 
 **Already have a `blocklists.env` from an older version?** Compare it with the current [`blocklists.env`](../blocklists.env) and replace any `hagezi/.../unbound/...` or `cdn.jsdelivr.net` URLs.
@@ -131,7 +132,9 @@ Whether you used Option A or B, edit the file to enable the lists you want:
 
     LIST_NAME|URL|OUTPUT_FILE
 
-Each line defines one blocklist. To enable a list, remove the `#` at the start of its line. To disable a list, add a `#` to comment it out. `OUTPUT_FILE` can be just a file name (`oisd_big.conf`) or a full path, but it must be inside `/home/pi/.firewalla/config/unbound_local/` and end in `.conf`. Lists higher in the file win when de-duplicating, so put your main list first.
+Each line defines one blocklist. To enable a list, remove the `#` at the start of its line. To disable a list, add a `#` to comment it out. `OUTPUT_FILE` can be just a file name (`oisd_big.conf`) or a full path, but it must be inside `/home/pi/.firewalla/config/unbound_local/`, end in `.conf` and not start with a `.` (Unbound skips hidden files). Lists higher in the file win when de-duplicating, so put your main list first.
+
+If a line is invalid (a typo in the URL, a stray character, a duplicate name), the script skips it, logs a warning, exits with status `2`, and **removes no lists at all on that run**, so a typo never silently deletes a list you still want. Fix the line and run it again.
 
 **Example with multiple lists enabled:**
 
@@ -147,7 +150,7 @@ Each line defines one blocklist. To enable a list, remove the `#` at the start o
     # Steven Black's Hosts File (hosts format - auto-converts)
     stevenblack|https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts|stevenblack.conf
 
-**Note:** The script automatically removes blocklist files that are no longer enabled in your `.env` file. If you comment out a list, its `.conf` file will be deleted on the next run.
+**Note:** The script automatically removes blocklist files that are no longer enabled in your `.env` file. If you comment out a list, its `.conf` file will be deleted on the next run (unless the file has invalid lines, see above).
 
 ### Step 4: Run the Script to Download Your Lists
 
@@ -174,11 +177,9 @@ The script will:
 
 **Firewalla automatically includes all `.conf` files in the `unbound_local` directory.** You don't need to manually add `include:` lines for each blocklist. The script will also **automatically remove any old `include:` lines** from your `unbound_custom.conf` file that point to this directory.
 
-If you need to customize Unbound settings (like cache size), edit:
+If you need to customize Unbound settings (like cache size), change `unbound_custom.conf` the way the [DoT repo's installation steps](https://github.com/upmcplanetracker/firewalla-unbound-DoT-config/blob/main/docs/CONFIGURATION.md#installation) describe: edit a copy outside `unbound_local/`, then test and install it with `check_unbound_conf.sh --install`. Editing the live file directly is risky, because Firewalla can restart Unbound at any time.
 
-    sudo nano /home/pi/.firewalla/config/unbound_local/unbound_custom.conf
-
-Example configuration:
+Example settings:
 
     server:
         # Adjust these values based on your Hardware Tier from the table above
@@ -222,11 +223,15 @@ The `update_dns.sh` script includes several safety and convenience features:
 ### Safety
 
 *   **Last-good fallback** – a list that fails to download, returns HTML, has too few entries or shrinks by more than `MAX_SHRINK_PERCENT` (50%) keeps its previous version, so protection never drops
-*   **Strict validation** – nothing that could break Unbound's config is ever written
+*   **Strict validation** – nothing that could break Unbound's config is ever written. Single-label entries such as `com` are dropped too, because one would block a whole top-level domain (it is also what a line cut short by a truncated download looks like). Set `ALLOW_TLD=true` if you really use a TLD blocklist
+*   **URL changes** – if you point an existing list name at a new URL, the shrink check is skipped for that run, since the old size says nothing about the new list
 *   **Config test before install** – a temporary Unbound must load the new files and actually block a test domain
-*   **Atomic install + automatic rollback** – if Unbound does not come back healthy and blocking, all files are restored and Unbound is restarted
+*   **Atomic install + automatic rollback** – files are written to hidden temp files (`.name.tmp.PID`, which Unbound's `include: unbound_local/*` skips) and renamed into place, so Unbound never reads a half-written file. If Unbound does not come back healthy and blocking, all files are restored and Unbound is restarted
+*   **No retry loop after a rollback** – an update that was rolled back is not installed again while its content is identical, so a bad update does not restart the live resolver twice on every run. It is retried as soon as a list changes, or with `--force`
+*   **Interrupted runs are recovered** – if a run is killed (OOM killer, power cut, `kill -9`), the next run stops the test Unbound it left behind, deletes its work files, and, if it was killed while installing, restores the previous files before updating again. A dropped SSH session does not stop a manual run; it finishes and logs to the log file. `--status` shows an interrupted install
 *   **DoT-safe** – every generated file has its own `server:` clause; `unbound_custom.conf` is never changed except to remove `include:` lines older versions added
 *   **Locking** – a manual run and the cron job never overlap
+*   **Crontab-safe** – `user_crontab` is rewritten through a temp file in the same folder, and `pi`'s live crontab is only changed when it could be read, so a failed `crontab -l` can never wipe Firewalla's own jobs
 *   **Respects the app** – if Unbound is not running (not selected in the app), the lists are installed but Unbound is not started
 
 ### Efficiency
@@ -238,7 +243,8 @@ The `update_dns.sh` script includes several safety and convenience features:
 
 *   **`--status`** – when each list last updated successfully, its size, the last result, whether a schedule exists, and Unbound's memory use
 *   **Stale warnings** – the log warns when a list has not updated for `STALE_DAYS` (8) days
-*   **Exit status** – `0` success, `2` finished but some lists failed (previous versions kept), `1` error (nothing changed or rolled back)
+*   **Exit status** – `0` success, `2` finished but some lists failed (previous versions kept) or `blocklists.env` has invalid lines, `1` error (nothing changed or rolled back)
+*   **Errors are always logged** – even an unexpected failure (for example a full disk) writes the failing line and command to the log before the script stops
 *   **Detailed logging** to `/var/log/unbound_update.log` (rotated weekly, 4 kept)
 
 ### Options
@@ -254,7 +260,7 @@ The `update_dns.sh` script includes several safety and convenience features:
 | `--status` | Show list ages, schedule and Unbound status |
 | `--install-cron ["M H D M W"]` / `--remove-cron` | Manage the persistent schedule |
 
-Advanced settings are environment variables, e.g. `sudo MAX_SHRINK_PERCENT=80 /home/pi/update_dns.sh`: `MIN_ENTRIES`, `MAX_SHRINK_PERCENT`, `DEDUPE`, `BLOCK_ACTION` (`always_null`, `always_nxdomain`, `always_refuse`; keep `always_null` if you use the monitoring commands), `CONFIG_TEST`, `CONFIG_TEST_TIMEOUT`, `VERIFY_TIMEOUT`, `STALE_DAYS`, `MAX_RETRIES`, `RETRY_DELAY`. Downloaded lists are cached in `/home/pi/.firewalla/config/huge_blocklists/` together with the state file.
+Advanced settings are environment variables, e.g. `sudo MAX_SHRINK_PERCENT=80 /home/pi/update_dns.sh`: `MIN_ENTRIES`, `MAX_SHRINK_PERCENT`, `DEDUPE`, `ALLOW_TLD`, `BLOCK_ACTION` (`always_null`, `always_nxdomain`, `always_refuse`; keep `always_null` if you use the monitoring commands), `CONFIG_TEST`, `CONFIG_TEST_PORT`, `CONFIG_TEST_TIMEOUT`, `VERIFY_TIMEOUT`, `STALE_DAYS`, `MAX_RETRIES`, `RETRY_DELAY`. Downloaded lists are cached in `/home/pi/.firewalla/config/huge_blocklists/` together with the state file, the backup of the last install, and two small markers: `install.pending` (an install is in progress or was interrupted) and `rolled_back.sum` (the last update was rolled back).
 
 * * *
 
@@ -329,7 +335,7 @@ If Unbound fails to start after an update, your internet may stop working. Here'
 
 ### Option 1: Use the Script's Auto-Restore
 
-The script tests every new configuration before installing it, and if Unbound still does not come back healthy it restores the previous files and restarts Unbound automatically. The previous versions of the last update are kept in `/home/pi/.firewalla/config/huge_blocklists/backup/`. Check the logs:
+The script tests every new configuration before installing it, and if Unbound still does not come back healthy it restores the previous files and restarts Unbound automatically. The previous versions of the last update are kept in `/home/pi/.firewalla/config/huge_blocklists/backup/`. If a run was killed half-way through an install, simply run the script again: it restores those files first. Check the logs:
 
     tail -50 /var/log/unbound_update.log
 
@@ -380,8 +386,11 @@ If nothing works:
     sudo nano /home/pi/.firewalla/config/blocklists.env
     # Comment out ALL lines by adding # at the start of each
     
-    # 2. Clean up all generated blocklist files
-    sudo rm /home/pi/.firewalla/config/unbound_local/*.conf
+    # 2. Clean up all generated blocklist files (only files this script
+    #    wrote; a plain "rm *.conf" would also delete your DoT
+    #    unbound_custom.conf)
+    grep -l "Generated by update_dns.sh" /home/pi/.firewalla/config/unbound_local/*.conf \
+      | xargs -r sudo rm -f
     
     # 3. Restart Unbound
     sudo systemctl restart unbound
@@ -527,6 +536,14 @@ Common causes: the URL changed (the log prints a hint for known cases such as Ha
 
 If there is no entry, run `sudo /home/pi/update_dns.sh --install-cron`. Entries added with `sudo crontab -e` disappear on every reboot or Firewalla update.
 
+### "Not retrying an update that was already rolled back"
+
+The last update made Unbound unhealthy and was rolled back, and the lists have not changed since, so installing them again would fail the same way. The log of the earlier run (`grep -B5 "rolled back" /var/log/unbound_update.log`) says why. Fix the cause, then run `sudo /home/pi/update_dns.sh --force`. Otherwise the script tries again on its own as soon as a list changes.
+
+### "Keeping X.conf: blocklists.env has N invalid line(s)"
+
+A line in `blocklists.env` could not be read, so the script did not remove any list, in case the bad line is one you still want. The warnings just above it in the log name the line. Fix it and run the script again.
+
 ### "only N domains (minimum 100)"
 
 The download contained almost no valid domains, so the list was skipped and its previous version kept. To fix:
@@ -621,11 +638,12 @@ If you need to update the script to a newer version:
     # Backup current script
     cp update_dns.sh update_dns.sh.backup
     
-    # Download new version
-    curl -O https://raw.githubusercontent.com/upmcplanetracker/firewalla-huge-blocklists/main/update_dns.sh
-    
-    # Make it executable
-    chmod +x /home/pi/update_dns.sh
+    # Download the new version next to the old one, check it is complete,
+    # then swap it in with one rename. Never download over update_dns.sh
+    # directly: bash reads a script while it runs it, so a cron run in
+    # progress would continue with the new file's bytes.
+    curl -fsSL -o update_dns.sh.new https://raw.githubusercontent.com/upmcplanetracker/firewalla-huge-blocklists/main/update_dns.sh
+    bash -n update_dns.sh.new && chmod +x update_dns.sh.new && mv -f update_dns.sh.new update_dns.sh
     
     # Test the new version
     sudo /home/pi/update_dns.sh --dry-run
