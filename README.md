@@ -10,7 +10,7 @@ A script that downloads massive third-party blocklists (OISD Big, HaGeZi Pro/Ult
 > [!IMPORTANT]
 > Not affiliated with or endorsed by Firewalla, OISD or any other organization. Use at your own risk, and **never run `sudo apt upgrade`** on a Firewalla.
 >
-> - These lists **won't appear** in the app's "Blocked Flows" or stats, and can't be toggled in the app. Everything is managed over SSH.
+> - These lists **won't appear** in the app's "Blocked Flows" or stats, and can't be toggled in the app. Everything is managed over SSH.  To add a GUI/TUI of blocked flows, use [this repo](https://github.com/upmcplanetracker/firewalla-unbound-blocktop).
 > - **DNS Booster must stay ON**, and **Unbound must be your resolver**. Set up the [DoT config](https://github.com/upmcplanetracker/firewalla-unbound-DoT-config) first for the cache size.
 > - Big lists need RAM. Gold Plus/Pro can run 400k+ domains, Gold/Orange/Purple about 100k, Purple SE should stick to light lists. See [Hardware tiers](docs/CONFIGURATION.md#4-hardware-tiers--memory).
 
