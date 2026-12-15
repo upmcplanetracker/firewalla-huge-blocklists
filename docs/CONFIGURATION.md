@@ -459,6 +459,8 @@ If an external list blocks a site you need:
 
 **Why this works:** The Firewalla DNS Booster sees your traffic first. If it sees an "Allow" rule, it resolves the IP immediately and never forwards the request to Unbound's blocklist.
 
+**Unbound-level allow (optional):** a `local-zone: "example.com." transparent` line in its own file that sorts before the lists (e.g. `unbound_local/00-blocktop-allow.conf`, starting with `server:`) unblocks a name in Unbound itself. This script never touches files it didn't generate, so the allow survives every update. [blocktop](#working-with-firewalla-unbound-blocktop)'s drill-down prints these commands for any blocked domain and lists your allows. Don't allow a domain that is the **first entry** of one of your list files: the update's config test checks that this domain is still blocked, and fails the update if it isn't.
+
 * * *
 
 ## Troubleshooting
@@ -594,7 +596,7 @@ If you're using large lists, monitor your Firewalla's memory:
 
 ### View Block Statistics
 
-External blocklists don't show in the Firewalla app, but you can count entries:
+For a dashboard of what's blocked and by which list, see [Working with blocktop](#working-with-firewalla-unbound-blocktop). By hand: external blocklists don't show in the Firewalla app, but you can count entries:
 
     # Count domains in each list
     for file in /home/pi/.firewalla/config/unbound_local/*.conf; do
@@ -605,6 +607,8 @@ External blocklists don't show in the Firewalla app, but you can count entries:
     
     # Compare with previous counts from logs
     grep "previously" /var/log/unbound_update.log
+
+The `journalctl` commands below only work while Unbound logs to syslog (the default). If you use blocktop's logging add-on (`use-syslog: no`, `logfile: /log/blocktop/blocks.log`), block lines go to that file instead: replace `sudo journalctl -u unbound … --no-pager` with `cat /log/blocktop/blocks.log` (blocktop rotates it, so it only holds recent blocks).
 
 View the top 40 weekly blocks:
 ```
@@ -626,6 +630,27 @@ sudo journalctl -u unbound -f -o cat \
   | grep --line-buffered always_null \
   | awk '{count++; print strftime("%H:%M:%S"), count, $0; fflush()}'
 ```
+
+### Working with firewalla-unbound-blocktop
+
+[firewalla-unbound-blocktop](https://github.com/upmcplanetracker/firewalla-unbound-blocktop) is the monitoring side of this script. It runs in a container on another host, pulls Unbound's block log over SSH and shows top blocked domains (1h/24h/7d/30d), a live view, a "newly blocked" view, and **blocks per list**.
+
+| | This script | blocktop |
+|---|---|---|
+| Runs | On the Firewalla (root, cron) | On another Linux host (container) |
+| Job | Download, convert, de-duplicate, test and load the lists | Show what was blocked and by which list |
+| Touches `unbound_local/` | Writes the list `.conf` files | Only reads them (plus its own logging add-on, which you create once) |
+| Needs the other? | No | No: without these files every block shows as "unlisted" |
+
+How blocktop uses what this script writes:
+
+- It finds every `*.conf` in `unbound_local/` and re-reads a file only when it changes (once a day after the cron run). Files without block zones (`unbound_local.conf`, `unbound_custom.conf`, redirects, its own files) are ignored, and so are this script's temp files.
+- The **list name** comes from the `# List:` header, which is the `LIST_NAME` in `blocklists.env`. Names you choose there are what blocktop shows. `# Source:` and `# Entries:` appear in its Health view.
+- Each block is matched to a list by its zone, and that happens when you view data, so past blocks are labelled too and labels follow your changes. Enabling a list shows it at the next pull. Disabling one keeps it as "removed" for blocktop's retention period. Renaming one starts a new name.
+- **`DEDUPE=true` (default):** each domain is in only one file, the first list in `blocklists.env` that has it. blocktop's numbers are then "what each list adds in your order". To see what a list catches on its own, move it to the top for a day. With `DEDUPE=false`, blocktop shows overlaps, and credits the file Unbound loads first, which is file-name order, not `blocklists.env` order.
+- `BLOCK_ACTION` `always_null`, `always_nxdomain` and `always_refuse` all count as blocks.
+
+Setup and details: blocktop's [README](https://github.com/upmcplanetracker/firewalla-unbound-blocktop#readme) and [Blocklists doc](https://github.com/upmcplanetracker/firewalla-unbound-blocktop/blob/main/docs/BLOCKLISTS.md).
 
 * * *
 

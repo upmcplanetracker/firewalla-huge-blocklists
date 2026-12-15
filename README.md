@@ -10,7 +10,7 @@ A script that downloads massive third-party blocklists (OISD Big, HaGeZi Pro/Ult
 > [!IMPORTANT]
 > Not affiliated with or endorsed by Firewalla, OISD or any other organization. Use at your own risk, and **never run `sudo apt upgrade`** on a Firewalla.
 >
-> - These lists **won't appear** in the app's "Blocked Flows" or stats, and can't be toggled in the app. Everything is managed over SSH.  To add a GUI/TUI of blocked flows, use [this repo](https://github.com/upmcplanetracker/firewalla-unbound-blocktop).
+> - These lists **won't appear** in the app's "Blocked Flows" or stats, and can't be toggled in the app. Everything is managed over SSH. To see what they block, and **which list blocked it**, use [firewalla-unbound-blocktop](https://github.com/upmcplanetracker/firewalla-unbound-blocktop) (see [below](#see-what-your-lists-block)).
 > - **DNS Booster must stay ON**, and **Unbound must be your resolver**. Set up the [DoT config](https://github.com/upmcplanetracker/firewalla-unbound-DoT-config) first for the cache size.
 > - Big lists need RAM. Gold Plus/Pro can run 400k+ domains, Gold/Orange/Purple about 100k, Purple SE should stick to light lists. See [Hardware tiers](docs/CONFIGURATION.md#4-hardware-tiers--memory).
 
@@ -32,6 +32,10 @@ sudo ./update_dns.sh --status                          # check it worked
 
 The `.env` format is `LIST_NAME|URL|OUTPUT_FILE`, one list per line. Your `blocklists.env` is never overwritten, and a typo in it never deletes a list. Every update is tested with a temporary Unbound first, a failed list keeps its previous version, and everything is rolled back if Unbound doesn't come back healthy. A run that gets killed half-way is cleaned up and finished by the next one.
 
+## See what your lists block
+
+[firewalla-unbound-blocktop](https://github.com/upmcplanetracker/firewalla-unbound-blocktop) is a dashboard (terminal or browser) that runs on another Linux host. It shows the top blocked domains, a live view, and **blocks per list** from the files this script writes. It only reads them, needs no setup for them, and picks up list changes on its own. How the two fit together: [Working with blocktop](docs/CONFIGURATION.md#working-with-firewalla-unbound-blocktop).
+
 ## Documentation
 
 Everything else is in **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**:
@@ -39,13 +43,14 @@ Everything else is in **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**:
 - [Supported list formats](docs/CONFIGURATION.md#3-supported-formats-auto-detected--converted) and [hardware tiers](docs/CONFIGURATION.md#4-hardware-tiers--memory)
 - [Step-by-step install](docs/CONFIGURATION.md#installation--configuration) and [scheduling](docs/CONFIGURATION.md#step-7-schedule-automatic-updates)
 - [Script features and options](docs/CONFIGURATION.md#script-features)
-- [Testing](docs/CONFIGURATION.md#testing--verification), [troubleshooting](docs/CONFIGURATION.md#troubleshooting) and [monitoring](docs/CONFIGURATION.md#monitoring)
+- [Testing](docs/CONFIGURATION.md#testing--verification), [troubleshooting](docs/CONFIGURATION.md#troubleshooting), [monitoring](docs/CONFIGURATION.md#monitoring) and [working with blocktop](docs/CONFIGURATION.md#working-with-firewalla-unbound-blocktop)
 - [Rescue your Firewalla](docs/CONFIGURATION.md#rescue-your-firewalla)
 - [Adding lists, popular URLs and whitelisting](docs/CONFIGURATION.md#customization)
 - [Updating the script](docs/CONFIGURATION.md#updating-the-script) and [contributing](docs/CONFIGURATION.md#contributing)
 
 ## Related Firewalla repos
 
+- [firewalla-unbound-blocktop: dashboard of what Unbound blocks, per list](https://github.com/upmcplanetracker/firewalla-unbound-blocktop)
 - [Build and use a newer version of Unbound than stock](https://github.com/upmcplanetracker/firewalla-update-unbound)
 - [Configuring Unbound on Firewalla to use DNS-over-TLS](https://github.com/upmcplanetracker/firewalla-unbound-DoT-config)
 - [Replacing FW Timekeeper with NTS via ntpd-rs](https://github.com/upmcplanetracker/ntpd-rs-nts-for-firewalla)
