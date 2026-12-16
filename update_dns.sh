@@ -462,7 +462,11 @@ BEGIN {
     }
 
     # RPZ: name [ttl] [class] CNAME .   (rpz-passthru etc. are allows: skip)
+    # IP, nameserver and client triggers (x.rpz-ip, x.rpz-nsip,
+    # x.rpz-nsdname, x.rpz-client-ip) match answer IPs, name servers or
+    # clients, not the query name, so a local-zone cannot express them.
     if (nf >= 3 && toupper(f[nf - 1]) == "CNAME") {
+        if (tolower(f[1]) ~ /\.rpz-(ip|nsip|nsdname|client-ip)\.?$/) { rejected++; next }
         if (f[nf] == "." || f[nf] == "*.") emit(f[1]); else rejected++
         next
     }

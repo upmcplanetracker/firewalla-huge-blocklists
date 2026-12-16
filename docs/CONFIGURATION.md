@@ -45,7 +45,7 @@ The script can automatically detect and convert the following formats to Unbound
 | DNSMasq | `address=/example.com/0.0.0.0`, `local=/example.com/`, `server=/example.com/` | Used by some router firmwares |
 | Plain Domains | `example.com` | One domain per line (HaGeZi `wildcard/*-onlydomains.txt`) |
 
-Formats are recognised line by line, so a list may even mix them. Adblock rules that are not whole-domain blocks (`||x.com/path`, `$third-party`, `@@` exceptions) and RPZ `rpz-passthru` allow entries are skipped. If a download yields too few valid domains, the list is **skipped** and its previous version stays active.
+Formats are recognised line by line, so a list may even mix them. Adblock rules that are not whole-domain blocks (`||x.com/path`, `$third-party`, `@@` exceptions) RPZ `rpz-passthru` allow entries, and RPZ IP/nameserver/client triggers (`*.rpz-ip`, `*.rpz-nsip`, `*.rpz-nsdname`, `*.rpz-client-ip`, which a `local-zone` cannot express) are skipped. If a download yields too few valid domains, the list is **skipped** and its previous version stays active.
 
 ### 4\. Hardware Tiers & Memory
 

@@ -66,6 +66,10 @@ rpz-one.example CNAME .
 *.rpz-one.example CNAME .
 rpz-ttl.example 3600 IN CNAME .
 rpz-pass.example CNAME rpz-passthru.
+32.1.0.0.127.rpz-ip CNAME .
+24.0.2.0.198.rpz-client-ip CNAME .
+ns1.evil.example.rpz-nsdname. CNAME .
+32.10.0.0.10.RPZ-NSIP CNAME .
 # wildcard / plain
 *.wild.example
 plain.example
