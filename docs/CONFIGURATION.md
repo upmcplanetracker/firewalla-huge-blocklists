@@ -23,6 +23,7 @@ Everything beyond the quick start. [Back to the README](../README.md).
 *   **App Toggles:** You cannot enable or disable these lists via the Firewalla interface. All management must be done via SSH.
 *   **DNS Booster:** You must keep the **DNS Booster ON** in the Firewalla app since it is required to intercept your traffic and hand it to Unbound.
 *   **Unbound:** You must be using Unbound as the DNS resolver. Please visit my [Firewalla Unbound DoT Configuration repo](https://github.com/upmcplanetracker/firewalla-unbound-DoT-config) first to learn how to set the Unbound cache size.
+*   **VLANs:** No extra setup. Each network's dnsmasq (main LAN and every VLAN) forwards to the same Unbound, and the answer goes back to the client on the network it asked from, so the lists apply to every network that uses Unbound. Check in the app that Unbound is turned on for each VLAN you want covered: a network that isn't using Unbound skips these lists. The lists are the same for every network. Per-VLAN lists aren't possible, because Unbound sees every query as coming from dnsmasq (`127.0.0.1`).
 *   **Works with the DoT config:** Both live in `unbound_local/`. Firewalla includes every file in that directory in alphabetical order and the DoT `unbound_custom.conf` ends inside a `forward-zone:` block, so every file this script generates starts with its own `server:` line. Blocks use `always_null`, which is what the DoT repo's `log-local-actions` monitoring commands look for. The script never edits your DoT settings.
 
 ### 2\. Format & Compatibility
