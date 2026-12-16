@@ -179,6 +179,19 @@ EOF
     ALLOW_TLD=true normalise_to_domains "$tmp/tld.txt" "$tmp/tld.out" > /dev/null
     check "ALLOW_TLD=true keeps single-label entries" grep -qx zip "$tmp/tld.out"
 
+    # One set of on/off words for every boolean setting.
+    local word
+    for word in on ON true Yes y 1 enable Enabled; do
+        DEDUPE="$word"; normalise_bool DEDUPE
+        check "on word '$word' normalises to true" test "$DEDUPE" == true
+    done
+    for word in off OFF false No n 0 disable Disabled; do
+        CONFIG_TEST="$word"; normalise_bool CONFIG_TEST
+        check "off word '$word' normalises to false" test "$CONFIG_TEST" == false
+    done
+    check "an unknown on/off value is refused" bash -c "! (source '$SCRIPT'; ALLOW_TLD=maybe; normalise_bool ALLOW_TLD) 2>/dev/null"
+    DEDUPE=true CONFIG_TEST=true
+
     # A failing awk/sort (disk full) must be reported, not yield a
     # truncated list.
     if normalise_to_domains "$tmp/tld.txt" "$tmp/missing-dir/out" > /dev/null 2>&1; then
