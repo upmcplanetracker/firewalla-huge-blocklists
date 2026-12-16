@@ -1738,6 +1738,30 @@ run_update() {
     fi
 }
 
+# normalise_bool NAME - rewrite $NAME as "true" or "false". Accepts on/off,
+# true/false, yes/no, y/n, 1/0 and enable(d)/disable(d) in any case, so
+# "DEDUPE=off" or "CONFIG_TEST=0" mean what they say instead of silently
+# counting as "not true". Anything else stops the script before it changes
+# anything.
+normalise_bool() {
+    local name="$1" value="${!1:-}"
+    case "${value,,}" in
+        1|true|yes|y|on|enable|enabled)     printf -v "$name" '%s' true ;;
+        0|false|no|n|off|disable|disabled)  printf -v "$name" '%s' false ;;
+        *)
+            echo "$name must be on or off (also true/false, yes/no, 1/0, enable/disable)" >&2
+            return 1 ;;
+    esac
+}
+
+# normalise_bools - every on/off setting the user can set.
+normalise_bools() {
+    local name
+    for name in DRY_RUN QUIET FORCE DEDUPE ALLOW_TLD CONFIG_TEST; do
+        normalise_bool "$name" || return 1
+    done
+}
+
 main() {
     local action="update" cron_schedule=""
     while [[ $# -gt 0 ]]; do
@@ -1759,6 +1783,7 @@ main() {
             *) echo "Unknown option: $1" >&2; show_usage; exit 1 ;;
         esac
     done
+    normalise_bools || exit 1
 
     trap cleanup EXIT
     trap 'on_err "$LINENO" "$BASH_COMMAND"' ERR
