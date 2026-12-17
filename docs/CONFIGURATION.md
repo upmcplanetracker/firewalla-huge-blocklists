@@ -609,7 +609,7 @@ For a dashboard of what's blocked and by which list, see [Working with blocktop]
     # Compare with previous counts from logs
     grep "previously" /var/log/unbound_update.log
 
-The `journalctl` commands below only work while Unbound logs to syslog (the default). If you use blocktop's logging add-on (`use-syslog: no`, `logfile: /log/blocktop/blocks.log`), block lines go to that file instead: replace `sudo journalctl -u unbound … --no-pager` with `cat /log/blocktop/blocks.log` (blocktop rotates it, so it only holds recent blocks).
+The `journalctl` commands below only work while Unbound logs to syslog (the default). If you use blocktop's logging add-on (`use-syslog: no`, `logfile: /log/blocktop/blocks.log`), block lines go to that file instead: replace `sudo journalctl -u unbound … --no-pager` with `cat /log/blocktop/blocks.log`, and `sudo journalctl -u unbound -f -o cat` with `tail -F /log/blocktop/blocks.log` (`-F` follows the file across blocktop's rotations). By default blocktop rotates and deletes it after pulling, so it only holds recent blocks.
 
 View the top 40 weekly blocks:
 ```
@@ -634,7 +634,7 @@ sudo journalctl -u unbound -f -o cat \
 
 ### Working with firewalla-unbound-blocktop
 
-[firewalla-unbound-blocktop](https://github.com/upmcplanetracker/firewalla-unbound-blocktop) is the monitoring side of this script. It runs in a container on another host, pulls Unbound's block log over SSH and shows top blocked domains (1h/24h/7d/30d), a live view, a "newly blocked" view, and **blocks per list**.
+[firewalla-unbound-blocktop](https://github.com/upmcplanetracker/firewalla-unbound-blocktop) is the monitoring side of this script. It runs in a container on another host, pulls Unbound's block log over SSH and shows top blocked domains (1h/24h/7d/30d), a live view, a "newly blocked" view, **blocks per list**, and optionally which device each block came from.
 
 | | This script | blocktop |
 |---|---|---|
@@ -646,10 +646,13 @@ sudo journalctl -u unbound -f -o cat \
 How blocktop uses what this script writes:
 
 - It finds every `*.conf` in `unbound_local/` and re-reads a file only when it changes (once a day after the cron run). Files without block zones (`unbound_local.conf`, `unbound_custom.conf`, redirects, its own files) are ignored, and so are this script's temp files.
-- The **list name** comes from the `# List:` header, which is the `LIST_NAME` in `blocklists.env`. Names you choose there are what blocktop shows. `# Source:` and `# Entries:` appear in its Health view.
+- The **list name** comes from the `# List:` header, which is the `LIST_NAME` in `blocklists.env`. Names you choose there are what blocktop shows (up to 64 characters; a longer name shows as the file name). `# Source:` and `# Entries:` appear in its Health view.
+- Keep `OUTPUT_FILE` names to 128 characters and don't start them with `-`: blocktop skips such files, and their blocks show as "unlisted".
 - Each block is matched to a list by its zone, and that happens when you view data, so past blocks are labelled too and labels follow your changes. Enabling a list shows it at the next pull. Disabling one keeps it as "removed" for blocktop's retention period. Renaming one starts a new name.
 - **`DEDUPE=true` (default):** each domain is in only one file, the first list in `blocklists.env` that has it. blocktop's numbers are then "what each list adds in your order". To see what a list catches on its own, move it to the top for a day. With `DEDUPE=false`, blocktop shows overlaps, and credits the file Unbound loads first, which is file-name order, not `blocklists.env` order.
 - `BLOCK_ACTION` `always_null`, `always_nxdomain` and `always_refuse` all count as blocks.
+- RPZ-format lists are converted to `local-zone` files here, so blocktop attributes them like any other list. Its planned native RPZ support is only for RPZ zones you load into Unbound yourself.
+- Big lists are fine: blocktop streams the zones into its database in batches (its container has a 256 MB memory limit) and skips files over its `LIST_MAX_MB` (256 MB).
 
 Setup and details: blocktop's [README](https://github.com/upmcplanetracker/firewalla-unbound-blocktop#readme) and [Blocklists doc](https://github.com/upmcplanetracker/firewalla-unbound-blocktop/blob/main/docs/BLOCKLISTS.md).
 
