@@ -6,7 +6,7 @@ Everything beyond the quick start. [Back to the README](../README.md).
 
 *   **`update_dns.sh`** – The main script that downloads, validates, and updates your blocklists. Auto-detects and converts multiple formats.
 *   **`blocklists.env`** – Your personal configuration file to define which lists to use. **This file is never overwritten by the script after creation.**
-*   **`tests/run_tests.sh`** – Test suite (unit tests plus end-to-end tests against a real Unbound). Not needed on the Firewalla.
+*   **`tests/run_tests.sh`** – Test suite (unit tests, tests of the [machine-readable interface](#machine-readable-interface) and end-to-end tests against a real Unbound). Not needed on the Firewalla.
 
 > **Upgrading from v2?** Two things changed that you have to do by hand, because the script never touches your `.env` or crontab on its own:
 > 1. **Fix your list URLs.** HaGeZi does not publish an `unbound/` format, so `.../unbound/pro.txt` and `.../unbound/ultimate.txt` have always returned 404, and the jsDelivr TIF URL fails once the file passes jsDelivr's 20 MB limit. Use the `wildcard/...-onlydomains.txt` URLs from the new [`blocklists.env`](../blocklists.env).
@@ -260,10 +260,50 @@ The `update_dns.sh` script includes several safety and convenience features:
 | `--env FILE` | Use another `.env` file |
 | `--status` | Show list ages, schedule and Unbound status |
 | `--install-cron ["M H D M W"]` / `--remove-cron` | Manage the persistent schedule |
+| `--only NAME[,NAME]` | Re-download only these lists; the others keep their last-good copy (see [below](#machine-readable-interface)) |
+| `--progress` | Also print one `##PROGRESS {json}` line per step of a run |
+| `--status --json`, `--list-env`, `--validate`, `--check-url URL` | JSON output for other tools; no root needed, nothing is changed |
 
 Advanced settings are environment variables, e.g. `sudo MAX_SHRINK_PERCENT=80 /home/pi/update_dns.sh`: `MIN_ENTRIES`, `MAX_SHRINK_PERCENT`, `DEDUPE`, `ALLOW_TLD`, `BLOCK_ACTION` (`always_null`, `always_nxdomain`, `always_refuse`; keep `always_null` if you use the monitoring commands), `CONFIG_TEST`, `CONFIG_TEST_PORT`, `CONFIG_TEST_TIMEOUT`, `VERIFY_TIMEOUT`, `STALE_DAYS`, `MAX_RETRIES`, `RETRY_DELAY`. On/off settings (`DEDUPE`, `ALLOW_TLD`, `CONFIG_TEST`, `DRY_RUN`, `QUIET`, `FORCE`) accept `on`/`off`, `true`/`false`, `yes`/`no`, `y`/`n`, `1`/`0` or `enable`/`disable`, in any case; anything else stops the script before it changes anything. Downloaded lists are cached in `/home/pi/.firewalla/config/huge_blocklists/` together with the state file, the backup of the last install, and two small markers: `install.pending` (an install is in progress or was interrupted) and `rolled_back.sum` (the last update was rolled back).
 
 * * *
+
+## Machine-readable interface
+
+Optional. Everything above works without it, and nothing here changes what a normal run does or prints. It exists so another tool, for example [firewalla-unbound-blocktop](https://github.com/upmcplanetracker/firewalla-unbound-blocktop), can drive the script over SSH without parsing text meant for people. Nothing in this repository depends on any such tool.
+
+JSON goes to stdout and always contains `"schema": 1`. Within a schema version fields are only added, never renamed or removed. Run the read-only options as `pi` (no `sudo`); an update needs `sudo`.
+
+| Option | Root | Result |
+| :--- | :--- | :--- |
+| `--status --json` | no | Same facts as `--status`: version, Unbound state, last run, `pending_install`, `rolled_back`, `running` (another run holds the lock), schedule, and one entry per enabled list (`name`, `url`, `output`, `last_success`, `entries`, `age_days`, `stale`, `result`) |
+| `--list-env [--env FILE]` | no | Every line of `blocklists.env`, classified: `list`, `disabled` (a commented-out line that is a valid list, such as the lists in the shipped template), `error`, `comment`, `blank`. Lists carry `name`, `url`, `output` and the comment right above them as `description` |
+| `--validate [--env FILE]` | no | `{"ok": …, "enabled": N, "errors": [{"line": N, "error": "…"}]}`. Exit `0` valid, `2` invalid lines, `1` file unreadable. Uses the very same checks as a real run, so what it accepts is what an update will load |
+| `--check-url URL` | no | Downloads the URL (at most `CHECK_MAX_MB`, default 64) and reports bytes, detected formats (`hosts`, `adblock`, `plain`, …), domains after conversion, a short sample and a verdict. Exit `0` usable, `2` not usable (HTML page, too few domains, download failed). Installs nothing |
+| `--only NAME[,NAME]` | yes | A normal update, except the other lists are not downloaded: their cached last-good copy is used, so de-duplication, the config test, install, verification and rollback all work on the complete set. A list that has never been installed is downloaded anyway. An unknown name stops the run before anything changes |
+| `--progress` | yes | A normal update that also prints `##PROGRESS {json}` lines |
+
+### Progress events
+
+With `--progress` every step of an update also prints one line starting with `##PROGRESS ` followed by a JSON object. The normal log output is unchanged and still follows (without `--quiet`), so a person watching sees what they always saw. Phases come in this order:
+
+| `phase` | Events |
+| :--- | :--- |
+| `lock`, `recover` | `state`: `start`, `done` |
+| `fetch` | `state` `start` / `done` for the phase (`n` lists), and per list `list`, `i`, `n`, `state` (`start`, `ok`, `kept` = failed but previous version kept, `failed`, `skipped` = not selected by `--only`), `domains`, `prev`, `reason` |
+| `build` | `start`, `done` (conversion and de-duplication) |
+| `plan` | `done` with `changes`, `removes`, `legacy`, then one `item` per file with `action` (`add`, `update`, `remove`) and `file` |
+| `test` | `start`, `done`, or `failed` (the throwaway Unbound) |
+| `install` | `start`, `done`, `failed` |
+| `restart`, `verify` | `start`, `done`; `restart` is `skipped` when Unbound is not running; `verify` can be `failed`, followed by `rollback` `start` |
+| `done` | Always the last event: `exit` (0, 1 or 2), `outcome` and `changed` (1 if new files were installed and verified) |
+
+`outcome` is one of `updated`, `unchanged`, `dry_run`, `partial` (exit 2: a list failed or `blocklists.env` has invalid lines), `rolled_back`, `test_failed`, `install_failed`, `skipped_rolled_back`, `ok` or `failed`. Example:
+
+    ##PROGRESS {"phase":"fetch","list":"oisd_big","i":1,"n":2,"state":"ok","domains":251234,"prev":249870}
+    ##PROGRESS {"phase":"done","exit":0,"outcome":"updated","changed":1}
+
+An update keeps running if the SSH session that started it drops (the script ignores `HUP` and `PIPE`); `--status --json` shows `"running": true` until it ends.
 
 ## Testing & Verification
 

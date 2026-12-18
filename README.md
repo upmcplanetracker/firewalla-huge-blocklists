@@ -36,13 +36,17 @@ The `.env` format is `LIST_NAME|URL|OUTPUT_FILE`, one list per line. Your `block
 
 [firewalla-unbound-blocktop](https://github.com/upmcplanetracker/firewalla-unbound-blocktop) is a dashboard (terminal or browser) that runs on another Linux host. It shows the top blocked domains, a live view, and **blocks per list** from the files this script writes. It only reads them, needs no setup for them, and picks up list changes on its own. How the two fit together: [Working with blocktop](docs/CONFIGURATION.md#working-with-firewalla-unbound-blocktop).
 
+## For other tools
+
+`--status --json`, `--list-env`, `--validate`, `--check-url`, `--only` and `--progress` give other tools (blocktop, for one) JSON and step-by-step progress to drive the script. Optional; the script works the same without them. See [Machine-readable interface](docs/CONFIGURATION.md#machine-readable-interface).
+
 ## Documentation
 
 Everything else is in **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**:
 
 - [Supported list formats](docs/CONFIGURATION.md#3-supported-formats-auto-detected--converted) and [hardware tiers](docs/CONFIGURATION.md#4-hardware-tiers--memory)
 - [Step-by-step install](docs/CONFIGURATION.md#installation--configuration) and [scheduling](docs/CONFIGURATION.md#step-7-schedule-automatic-updates)
-- [Script features and options](docs/CONFIGURATION.md#script-features)
+- [Script features and options](docs/CONFIGURATION.md#script-features) and the [machine-readable interface](docs/CONFIGURATION.md#machine-readable-interface)
 - [Testing](docs/CONFIGURATION.md#testing--verification), [troubleshooting](docs/CONFIGURATION.md#troubleshooting), [monitoring](docs/CONFIGURATION.md#monitoring) and [working with blocktop](docs/CONFIGURATION.md#working-with-firewalla-unbound-blocktop)
 - [Rescue your Firewalla](docs/CONFIGURATION.md#rescue-your-firewalla)
 - [Adding lists, popular URLs and whitelisting](docs/CONFIGURATION.md#customization)
