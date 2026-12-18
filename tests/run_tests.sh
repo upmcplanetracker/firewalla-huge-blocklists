@@ -3,7 +3,8 @@
 # Test suite for update_dns.sh
 #
 #   tests/run_tests.sh            unit tests + end-to-end tests
-#   tests/run_tests.sh unit       unit tests only (no root, no unbound needed)
+#   tests/run_tests.sh unit       unit + machine-interface tests (no unbound needed; the
+#                                 interface update runs need root, python3 and curl)
 #
 # The end-to-end tests need root, unbound, dig, python3 and curl. They build a
 # fake Firewalla tree in a temp dir (stock unbound.conf from Firewalla 1.26.1
@@ -685,7 +686,212 @@ EOF
     fi
 }
 
+# =============================================================================
+# Machine interface tests (--status --json, --list-env, --validate,
+# --check-url, --only, --progress). Need python3 and curl; the update runs
+# need root. No Unbound: systemctl is stubbed as "not running", so lists are
+# installed but nothing is restarted.
+# =============================================================================
+
+# jcheck FILE EXPR - EXPR (python, with the parsed JSON as d) is true.
+jcheck() {
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if eval(sys.argv[2]) else 1)' "$1" "$2" 2> /dev/null
+}
+
+interface_tests() {
+    echo "# Machine interface (JSON and progress options)"
+    if ! command -v python3 > /dev/null || ! command -v curl > /dev/null; then
+        echo "  skipped: needs python3 and curl"
+        return 0
+    fi
+    local t http_pid port=18081 i rc ph run_view scan_view b_before
+    t=$(mktemp -d)
+    mkdir -p "$t/www" "$t/fw/config/unbound_local" "$t/bin"
+    {
+        echo "# hosts"
+        for (( i = 1; i <= 300; i++ )); do echo "0.0.0.0 ads$i.example"; done
+    } > "$t/www/a.txt"
+    for (( i = 1; i <= 200; i++ )); do echo "trk$i.example CNAME ."; done > "$t/www/b.txt"
+    echo '<!DOCTYPE html><html><body>nope</body></html>' > "$t/www/html.txt"
+    printf 'a.example\nb.example\n' > "$t/www/short.txt"
+    printf '#!/bin/bash\ncase "$1" in is-active) exit 3 ;; *) exit 0 ;; esac\n' > "$t/bin/systemctl"
+    chmod +x "$t/bin/systemctl"
+    (cd "$t/www" && exec python3 -m http.server "$port" --bind 127.0.0.1 > /dev/null 2>&1) &
+    http_pid=$!
+    for _ in $(seq 1 50); do
+        curl -s -o /dev/null "http://127.0.0.1:$port/" && break
+        sleep 0.1
+    done
+
+    # iscript ARGS... - the script against the temp tree (stdout to $t/out, stderr to $t/err).
+    iscript() {
+        env PATH="$t/bin:$PATH" NO_PROXY="127.0.0.1" no_proxy="127.0.0.1" FW_HOME="$t/fw" \
+            UNBOUND_BIN=/nonexistent LOG_FILE="$t/update.log" LOCK_FILE="$t/update.lock" \
+            FILE_OWNER="$(id -u):$(id -g)" RETRY_DELAY=0 MAX_RETRIES=1 \
+            bash "$SCRIPT" "$@" > "$t/out" 2> "$t/err"
+    }
+
+    # --- --list-env / --validate ----------------------------------------------
+    iscript --list-env --env "$REPO_DIR/blocklists.env"; rc=$?
+    check "list-env: success on the shipped blocklists.env" [ "$rc" -eq 0 ]
+    check "list-env: one active list and the commented lists as 'disabled'" \
+        jcheck "$t/out" "d['schema']==1 and d['enabled']==1 and sum(l['kind']=='list' for l in d['lines'])==1 and sum(l['kind']=='disabled' for l in d['lines'])>=7"
+    check "list-env: lists carry name, url, output and description" \
+        jcheck "$t/out" "all(l['name'] and l['url'].startswith('http') and l['output'].endswith('.conf') for l in d['lines'] if l['kind'] in ('list','disabled')) and any(l['description'] for l in d['lines'] if l['kind']=='disabled')"
+
+    cat > "$t/bad.env" << 'ENVEOF'
+good|https://example.com/a.txt|good.conf
+bad name|https://example.com/b|b.conf
+x|ftp://example.com/b|x.conf
+good|https://example.com/c|c.conf
+y|https://example.com/c|../etc.conf
+z|https://example.com/c|unbound_local.conf
+no pipes at all
+# off|https://example.com/d|d.conf
+ENVEOF
+    iscript --validate --env "$t/bad.env"; rc=$?
+    check "validate: invalid lines give exit 2" [ "$rc" -eq 2 ]
+    check "validate: reports every bad line with its line number" \
+        jcheck "$t/out" "d['ok'] is False and d['enabled']==1 and [e['line'] for e in d['errors']]==[2,3,4,5,6,7]"
+    iscript --validate --env "$REPO_DIR/blocklists.env"; rc=$?
+    check "validate: the shipped blocklists.env is valid (exit 0)" [ "$rc" -eq 0 ]
+    iscript --validate --env "$t/does-not-exist"; rc=$?
+    check "validate: unreadable file gives exit 1" [ "$rc" -eq 1 ]
+    iscript --validate --progress; rc=$?
+    check "--progress is refused outside an update run" [ "$rc" -eq 1 ]
+    iscript --list-env --json; rc=$?
+    check "--json is refused outside --status" [ "$rc" -eq 1 ]
+
+    # A real run and --list-env/--validate must accept exactly the same lines.
+    run_view=$(FW_HOME="$t/fw" ENV_FILE="$t/bad.env" bash -c '
+        source "$1"; set +e
+        LOGGING_ENABLED=false; JSON_MODE=true
+        parse_env_file
+        echo "${LIST_NAMES[*]}|$ENV_ERRORS"' _ "$SCRIPT")
+    scan_view=$(FW_HOME="$t/fw" bash -c '
+        source "$1"; set +e
+        scan_env "$2"
+        names=""
+        for i in "${!SC_KIND[@]}"; do
+            [[ "${SC_KIND[$i]}" == list ]] && names+="${names:+ }${SC_NAME[$i]}"
+        done
+        echo "$names|$SC_ERRORS"' _ "$SCRIPT" "$t/bad.env")
+    check "validate/list-env accept exactly the lines a run accepts" [ "$run_view" == "$scan_view" ]
+
+    # --- --check-url ----------------------------------------------------------
+    iscript --check-url "http://127.0.0.1:$port/a.txt"; rc=$?
+    check "check-url: a good list is usable (exit 0)" [ "$rc" -eq 0 ]
+    check "check-url: reports format, domains and a sample" \
+        jcheck "$t/out" "d['ok'] and d['domains']==300 and d['formats']=={'hosts':300} and len(d['sample'])==5"
+    iscript --check-url "http://127.0.0.1:$port/html.txt"; rc=$?
+    check "check-url: an HTML page is rejected (exit 2)" bash -c "[ $rc -eq 2 ] && grep -q '\"html\":true' '$t/out'"
+    iscript --check-url "http://127.0.0.1:$port/short.txt"; rc=$?
+    check "check-url: too few domains is rejected (exit 2)" bash -c "[ $rc -eq 2 ] && grep -q 'minimum' '$t/out'"
+    iscript --check-url "http://127.0.0.1:$port/missing.txt"; rc=$?
+    check "check-url: a 404 is rejected (exit 2)" bash -c "[ $rc -eq 2 ] && grep -q 'download failed' '$t/out'"
+    iscript --check-url "ftp://example.com/x"; rc=$?
+    check "check-url: only http(s) URLs (exit 2)" [ "$rc" -eq 2 ]
+    check "check-url: installs nothing and leaves no work files" \
+        bash -c "[ -z \"\$(ls -A '$t/fw/config/unbound_local')\" ] && [ -z \"\$(ls -A '$t/fw/tmp' 2>/dev/null)\" ]"
+
+    # --- updates (root) -------------------------------------------------------
+    if [[ $EUID -ne 0 ]]; then
+        echo "  skipped (needs root): --only, --progress and --status --json during a run"
+        kill "$http_pid" 2> /dev/null
+        rm -rf "$t"
+        return 0
+    fi
+    cat > "$t/fw/config/blocklists.env" << ENVEOF
+list_a|http://127.0.0.1:$port/a.txt|a_list.conf
+list_b|http://127.0.0.1:$port/b.txt|b_list.conf
+ENVEOF
+    iscript --status --json
+    check "status --json: valid, nothing installed yet" \
+        jcheck "$t/out" "d['schema']==1 and d['version'] and d['unbound']['running'] is False and d['running'] is False and [l['name'] for l in d['lists']]==['list_a','list_b']"
+
+    iscript --progress; rc=$?
+    check "progress: first run succeeds" [ "$rc" -eq 0 ]
+    grep '^##PROGRESS ' "$t/out" | sed 's/^##PROGRESS //' > "$t/events"
+    check "progress: every line is valid JSON" \
+        python3 -I -c 'import json,sys; [json.loads(l) for l in open(sys.argv[1])]' "$t/events"
+    ph=$(python3 -I -c '
+import json,sys
+seen=[]
+for l in open(sys.argv[1]):
+    p=json.loads(l)["phase"]
+    if p not in seen: seen.append(p)
+print(" ".join(seen))' "$t/events")
+    check "progress: phases come in order (lock recover fetch build plan test install restart done)" \
+        [ "$ph" == "lock recover fetch build plan test install restart done" ]
+    check "progress: per-list events carry counts, and the run ends with its outcome" \
+        python3 -I -c '
+import json,sys
+ev=[json.loads(l) for l in open(sys.argv[1])]
+ok={e["list"]:e for e in ev if e["phase"]=="fetch" and e.get("state")=="ok"}
+assert ok["list_a"]["domains"]==300 and ok["list_b"]["domains"]==200 and ok["list_a"]["n"]==2
+assert ev[-1]=={"phase":"done","exit":0,"outcome":"updated","changed":1}, ev[-1]' "$t/events"
+    check "progress: planned files are announced" \
+        python3 -I -c '
+import json,sys
+ev=[json.loads(l) for l in open(sys.argv[1])]
+items=sorted(e["file"] for e in ev if e["phase"]=="plan" and e.get("state")=="item" and e["action"]=="add")
+assert items==["a_list.conf","b_list.conf"], items' "$t/events"
+
+    # Without the flags a run prints what it always did (modulo time stamps).
+    iscript --force; rc=$?
+    check "standalone: a run without --progress prints no ##PROGRESS lines" \
+        bash -c "[ $rc -eq 0 ] && ! grep -q '##PROGRESS' '$t/out'"
+    sed 's/^\[[^]]*\] //' "$t/out" > "$t/plain.norm"
+    iscript --force --progress
+    grep -v '^##PROGRESS ' "$t/out" | sed 's/^\[[^]]*\] //' > "$t/withflag.norm"
+    check "standalone: --progress only adds lines, the normal output is unchanged" \
+        diff -u "$t/plain.norm" "$t/withflag.norm"
+
+    # --only
+    for (( i = 1; i <= 5; i++ )); do
+        echo "new$i.example" >> "$t/www/a.txt"
+        echo "newtrk$i.example CNAME ." >> "$t/www/b.txt"
+    done
+    b_before=$(cksum < "$t/fw/config/unbound_local/b_list.conf")
+    iscript --only list_a --progress; rc=$?
+    check "only: succeeds" [ "$rc" -eq 0 ]
+    check "only: the selected list is updated" grep -qi 'new3.example' "$t/fw/config/unbound_local/a_list.conf"
+    check "only: other lists stay byte-identical (not downloaded)" \
+        bash -c "[ \"\$(cksum < '$t/fw/config/unbound_local/b_list.conf')\" == '$b_before' ] && ! grep -qi newtrk3 '$t/fw/config/unbound_local/b_list.conf'"
+    check "only: progress shows the other list as skipped with its cached count" \
+        bash -c "grep -q '\"list\":\"list_b\".*\"state\":\"skipped\",\"domains\":200' '$t/out'"
+    check "only: the unselected list keeps its last result in the state file" \
+        grep -q '^list_b|[0-9]*|200|[0-9]*|ok' "$t/fw/config/huge_blocklists/state"
+    iscript --only nope; rc=$?
+    check "only: an unknown list stops before anything changes (exit 1)" \
+        bash -c "[ $rc -eq 1 ] && [ \"\$(cksum < '$t/fw/config/unbound_local/b_list.conf')\" == '$b_before' ]"
+    iscript --only "bad name"; rc=$?
+    check "only: names are validated (exit 1)" [ "$rc" -eq 1 ]
+    iscript; rc=$?
+    check "only: a normal run afterwards brings the other list up to date" \
+        bash -c "[ $rc -eq 0 ] && grep -q newtrk3 '$t/fw/config/unbound_local/b_list.conf'"
+
+    # A failing list keeps its previous version and says so.
+    sed -i "s|b.txt|missing.txt|" "$t/fw/config/blocklists.env"
+    iscript --progress; rc=$?
+    check "failed list: run ends with exit 2, previous version kept" \
+        bash -c "[ $rc -eq 2 ] && grep -q newtrk3 '$t/fw/config/unbound_local/b_list.conf'"
+    check "failed list: progress says kept, and the outcome is partial" \
+        bash -c "grep -q '\"list\":\"list_b\".*\"state\":\"kept\"' '$t/out' && grep -q '\"phase\":\"done\",\"exit\":2,\"outcome\":\"partial\"' '$t/out'"
+    iscript --status --json
+    check "status --json: the failed list is reported with its result" \
+        jcheck "$t/out" "[l['result'] for l in d['lists'] if l['name']=='list_b'][0].startswith('failed') and d['last_run']['result'].startswith('partial')"
+
+    if (( FAIL > 0 )); then
+        echo "--- last output ---"
+        cat "$t/out" "$t/err" 2> /dev/null
+    fi
+    kill "$http_pid" 2> /dev/null
+    rm -rf "$t"
+}
+
 unit_tests
+interface_tests
 [[ "$MODE" == "unit" ]] || e2e_tests
 
 echo
