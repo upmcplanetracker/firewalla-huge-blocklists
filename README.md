@@ -10,7 +10,7 @@ A script that downloads massive third-party blocklists (OISD Big, HaGeZi Pro/Ult
 > [!IMPORTANT]
 > Not affiliated with or endorsed by Firewalla, OISD or any other organization. Use at your own risk, and **never run `sudo apt upgrade`** on a Firewalla.
 >
-> - These lists **won't appear** in the app's "Blocked Flows" or stats, and can't be toggled in the app. Everything is managed over SSH. To see what they block, and **which list blocked it**, use [firewalla-unbound-blocktop](https://github.com/upmcplanetracker/firewalla-unbound-blocktop) (see [below](#see-what-your-lists-block)).
+> - These lists **won't appear** in the app's "Blocked Flows" or stats, and can't be toggled in the app. Everything is managed over SSH (or, optionally, from blocktop's Lists screen). To see what they block, and **which list blocked it**, use [firewalla-unbound-blocktop](https://github.com/upmcplanetracker/firewalla-unbound-blocktop) (see [below](#see-what-your-lists-block)).
 > - **DNS Booster must stay ON**, and **Unbound must be your resolver**. Set up the [DoT config](https://github.com/upmcplanetracker/firewalla-unbound-DoT-config) first for the cache size.
 > - Big lists need RAM. Gold Plus/Pro can run 400k+ domains, Gold/Orange/Purple about 100k, Purple SE should stick to light lists. See [Hardware tiers](docs/CONFIGURATION.md#4-hardware-tiers--memory).
 
@@ -34,11 +34,11 @@ The `.env` format is `LIST_NAME|URL|OUTPUT_FILE`, one list per line. Your `block
 
 ## See what your lists block
 
-[firewalla-unbound-blocktop](https://github.com/upmcplanetracker/firewalla-unbound-blocktop) is a dashboard (terminal or browser) that runs on another Linux host. It shows the top blocked domains, a live view, and **blocks per list** from the files this script writes. It only reads them, needs no setup for them, and picks up list changes on its own. How the two fit together: [Working with blocktop](docs/CONFIGURATION.md#working-with-firewalla-unbound-blocktop).
+[firewalla-unbound-blocktop](https://github.com/upmcplanetracker/firewalla-unbound-blocktop) is a dashboard (terminal or browser) that runs on another Linux host. It shows the top blocked domains, a live view, and **blocks per list** from the files this script writes. By default it only reads them, needs no setup for them, and picks up list changes on its own. Optionally (blocktop v2.0.0+, `LIST_MANAGE=on`, off by default) you can also add, edit, enable, reorder and update lists from its Lists screen with live progress; it does that by running this script, which stays fully usable on its own. How the two fit together: [Working with blocktop](docs/CONFIGURATION.md#working-with-firewalla-unbound-blocktop).
 
 ## For other tools
 
-`--status --json`, `--list-env`, `--validate`, `--check-url`, `--only` and `--progress` give other tools (blocktop, for one) JSON and step-by-step progress to drive the script. Optional; the script works the same without them. See [Machine-readable interface](docs/CONFIGURATION.md#machine-readable-interface).
+`--status --json`, `--list-env`, `--validate`, `--check-url`, `--only` and `--progress` give other tools JSON and step-by-step progress to drive the script. blocktop v2.0.0 uses them for its list management. Optional; the script works the same without them. See [Machine-readable interface](docs/CONFIGURATION.md#machine-readable-interface).
 
 ## Documentation
 

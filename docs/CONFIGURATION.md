@@ -270,7 +270,7 @@ Advanced settings are environment variables, e.g. `sudo MAX_SHRINK_PERCENT=80 /h
 
 ## Machine-readable interface
 
-Optional. Everything above works without it, and nothing here changes what a normal run does or prints. It exists so another tool, for example [firewalla-unbound-blocktop](https://github.com/upmcplanetracker/firewalla-unbound-blocktop), can drive the script over SSH without parsing text meant for people. Nothing in this repository depends on any such tool.
+Optional. Everything above works without it, and nothing here changes what a normal run does or prints. It exists so another tool, for example [firewalla-unbound-blocktop](https://github.com/upmcplanetracker/firewalla-unbound-blocktop) (v2.0.0 and newer, optional `LIST_MANAGE=on`), can drive the script over SSH without parsing text meant for people. Nothing in this repository depends on any such tool: without them, and without `--progress`, the script prints and does exactly what it always did.
 
 JSON goes to stdout and always contains `"schema": 1`. Within a schema version fields are only added, never renamed or removed. Run the read-only options as `pi` (no `sudo`); an update needs `sudo`.
 
@@ -680,7 +680,7 @@ sudo journalctl -u unbound -f -o cat \
 |---|---|---|
 | Runs | On the Firewalla (root, cron) | On another Linux host (container) |
 | Job | Download, convert, de-duplicate, test and load the lists | Show what was blocked and by which list |
-| Touches `unbound_local/` | Writes the list `.conf` files | Only reads them (plus its own logging add-on, which you create once) |
+| Touches `unbound_local/` | Writes the list `.conf` files | Only reads them (plus its own logging add-on, which you create once). With the optional `LIST_MANAGE=on` it also edits `blocklists.env` and runs this script; the script still writes every list file |
 | Needs the other? | No | No: without these files every block shows as "unlisted" |
 
 How blocktop uses what this script writes:
@@ -695,6 +695,20 @@ How blocktop uses what this script writes:
 - Big lists are fine: blocktop streams the zones into its database in batches (its container has a 256 MB memory limit) and skips files over its `LIST_MAX_MB` (256 MB).
 
 Setup and details: blocktop's [README](https://github.com/upmcplanetracker/firewalla-unbound-blocktop#readme) and [Blocklists doc](https://github.com/upmcplanetracker/firewalla-unbound-blocktop/blob/main/docs/BLOCKLISTS.md).
+
+#### Managing lists from blocktop (v2.0.0, optional)
+
+With `LIST_MANAGE=on` (off by default) blocktop's `6 Lists` screen can change `blocklists.env` and run updates. It is a remote control: this script keeps owning the file format and every safety step (temporary-Unbound test, atomic install, rollback), and it stays usable from cron or by hand exactly as before. It needs this script at v3.2.0 or newer and uses only the [machine-readable options](#machine-readable-interface): `--status --json` and `--list-env` (lists and state), `--validate` (the check before a change is accepted), `--check-url` (the "is this URL a usable list?" button), and `sudo -n update_dns.sh [--dry-run] [--force] [--only NAME[,NAME]] --progress` for updates, so the SSH user needs passwordless `sudo` for the script (check with `sudo -n true`).
+
+What you may notice on the Firewalla:
+
+- **`blocklists.env` is replaced as a whole file**, never edited in place: blocktop writes `blocklists.env.new.<random>`, runs `--validate --env` on it, and only then swaps it in, if the file is still the one it started from (a hand edit made meanwhile is never overwritten; blocktop asks to reload). The previous file is kept as `blocklists.env.bak.<epoch>`, newest 10 (blocktop's `LIST_ENV_BACKUPS`). Both are safe to delete; this script ignores them.
+- **Your layout is kept.** Enable/disable adds or removes the leading `# `. Adding appends after the last list line (an optional description becomes `# ` comment lines above it). Moving a list swaps it with its neighbour, comments included. Deleting removes the line and the comment lines directly above it (a blank line stops that). Everything else stays byte for byte.
+- **Order matters** with `DEDUPE=true`: moving a list changes which list is credited for a domain several lists share, and takes effect at the next update.
+- **Edits take effect at the next update**, which blocktop starts on request or you leave to cron. `U` (one list) runs `--only`: the other lists use their cached copy, so de-duplication, the test, install and rollback still see the complete set.
+- **One run at a time.** The script's lock applies: an update from blocktop while cron's is running stops with "Another update_dns.sh run is in progress" and can be retried. A run keeps going if blocktop's SSH session drops.
+- **Duration.** A normal update takes a few minutes; the first installation is the long one.
+
 
 * * *
 
