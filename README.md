@@ -34,11 +34,11 @@ The `.env` format is `LIST_NAME|URL|OUTPUT_FILE`, one list per line. Your `block
 
 ## See what your lists block
 
-[firewalla-unbound-blocktop](https://github.com/upmcplanetracker/firewalla-unbound-blocktop) is a dashboard (terminal or browser) that runs on another Linux host. It shows the top blocked domains, a live view, and **blocks per list** from the files this script writes. By default it only reads them, needs no setup for them, and picks up list changes on its own. Optionally (blocktop v2.0.0+, `LIST_MANAGE=on`, off by default) you can also add, edit, enable, reorder and update lists from its Lists screen with live progress; it does that by running this script, which stays fully usable on its own. How the two fit together: [Working with blocktop](docs/CONFIGURATION.md#working-with-firewalla-unbound-blocktop).
+[firewalla-unbound-blocktop](https://github.com/upmcplanetracker/firewalla-unbound-blocktop) is a dashboard (terminal or browser) that runs on another Linux host. It shows the top blocked domains, a live view, and **blocks per list** from the files this script writes. By default it only reads them, needs no setup for them, and picks up list changes on its own. Optionally (blocktop v2.0.0+, `LIST_MANAGE=on`, off by default) you can also add, edit, enable, reorder and update lists from its Lists screen with live progress, preview an update before applying it, set the schedule and allow a blocked domain; it does that by running this script, which stays fully usable on its own. How the two fit together: [Working with blocktop](docs/CONFIGURATION.md#working-with-firewalla-unbound-blocktop).
 
 ## For other tools
 
-`--status --json`, `--list-env`, `--validate`, `--check-url`, `--only` and `--progress` give other tools JSON and step-by-step progress to drive the script. blocktop v2.0.0 uses them for its list management. Optional; the script works the same without them. See [Machine-readable interface](docs/CONFIGURATION.md#machine-readable-interface).
+`--status --json`, `--list-env`, `--validate`, `--check-url`, `--only`, `--progress` and `--install-cron` / `--remove-cron` give other tools JSON and step-by-step progress to drive the script. blocktop v2.0.0 uses them for its list management. Optional; the script works the same without them. See [Machine-readable interface](docs/CONFIGURATION.md#machine-readable-interface).
 
 ## Documentation
 
