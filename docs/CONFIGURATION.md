@@ -272,7 +272,7 @@ Advanced settings are environment variables, e.g. `sudo MAX_SHRINK_PERCENT=80 /h
 
 Optional. Everything above works without it, and nothing here changes what a normal run does or prints. It exists so another tool, for example [firewalla-unbound-blocktop](https://github.com/upmcplanetracker/firewalla-unbound-blocktop) (v2.0.0 and newer, optional `LIST_MANAGE=on`), can drive the script over SSH without parsing text meant for people. Nothing in this repository depends on any such tool: without them, and without `--progress`, the script prints and does exactly what it always did.
 
-JSON goes to stdout and always contains `"schema": 1`. Within a schema version fields are only added, never renamed or removed. Run the read-only options as `pi` (no `sudo`); an update needs `sudo`.
+JSON goes to stdout and always contains `"schema": 1`. Within a schema version fields are only added, never renamed or removed, and progress phases and fields may be added too. blocktop ignores what it does not know, so script updates that keep `"schema": 1` need no blocktop update. Only raise `JSON_SCHEMA` for an incompatible change: blocktop refuses a higher schema. Run the read-only options as `pi` (no `sudo`); an update needs `sudo`.
 
 | Option | Root | Result |
 | :--- | :--- | :--- |
@@ -691,14 +691,14 @@ How blocktop uses what this script writes:
 - Each block is matched to a list by its zone, and that happens when you view data, so past blocks are labelled too and labels follow your changes. Enabling a list shows it at the next pull. Disabling one keeps it as "removed" for blocktop's retention period. Renaming one starts a new name.
 - **`DEDUPE=true` (default):** each domain is in only one file, the first list in `blocklists.env` that has it. blocktop's numbers are then "what each list adds in your order". To see what a list catches on its own, move it to the top for a day. With `DEDUPE=false`, blocktop shows overlaps, and credits the file Unbound loads first, which is file-name order, not `blocklists.env` order.
 - `BLOCK_ACTION` `always_null`, `always_nxdomain` and `always_refuse` all count as blocks.
-- RPZ-format lists are converted to `local-zone` files here, so blocktop attributes them like any other list. Its planned native RPZ support is only for RPZ zones you load into Unbound yourself.
+- RPZ-format lists are converted to `local-zone` files here, so blocktop attributes them like any other list. blocktop does not read RPZ zones you load into Unbound yourself (`rpz:` clauses).
 - Big lists are fine: blocktop streams the zones into its database in batches (its container has a 256 MB memory limit) and skips files over its `LIST_MAX_MB` (256 MB).
 
 Setup and details: blocktop's [README](https://github.com/upmcplanetracker/firewalla-unbound-blocktop#readme) and [Blocklists doc](https://github.com/upmcplanetracker/firewalla-unbound-blocktop/blob/main/docs/BLOCKLISTS.md).
 
 #### Managing lists from blocktop (v2.0.0, optional)
 
-With `LIST_MANAGE=on` (off by default) blocktop's `6 Lists` screen can change `blocklists.env` and run updates. It is a remote control: this script keeps owning the file format and every safety step (temporary-Unbound test, atomic install, rollback), and it stays usable from cron or by hand exactly as before. It needs this script at v3.2.0 or newer and uses only the [machine-readable options](#machine-readable-interface): `--status --json` and `--list-env` (lists and state), `--validate` (the check before a change is accepted), `--check-url` (the "is this URL a usable list?" button), `sudo -n update_dns.sh [--dry-run] [--force] [--only NAME[,NAME]] --progress` for updates, and `sudo -n update_dns.sh --install-cron "<5 fields>"` / `--remove-cron` for the schedule, so the SSH user needs passwordless `sudo` for the script (check with `sudo -n true`).
+With `LIST_MANAGE=on` (off by default) blocktop's `6 Lists` screen can change `blocklists.env` and run updates. It is a remote control: this script keeps owning the file format and every safety step (temporary-Unbound test, atomic install, rollback), and it stays usable from cron or by hand exactly as before. It needs this script at **v3.2.0 or newer** (the minimum; later versions work with no blocktop update while `"schema"` is 1, see [Machine-readable interface](#machine-readable-interface)) and uses only the [machine-readable options](#machine-readable-interface): `--status --json` and `--list-env` (lists and state), `--validate` (the check before a change is accepted), `--check-url` (the "is this URL a usable list?" button), `sudo -n update_dns.sh [--dry-run] [--force] [--only NAME[,NAME]] --progress` for updates, and `sudo -n update_dns.sh --install-cron "<5 fields>"` / `--remove-cron` for the schedule, so the SSH user needs passwordless `sudo` for the script (check with `sudo -n true`).
 
 What you may notice on the Firewalla:
 
