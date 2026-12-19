@@ -871,6 +871,28 @@ assert items==["a_list.conf","b_list.conf"], items' "$t/events"
     check "only: a normal run afterwards brings the other list up to date" \
         bash -c "[ $rc -eq 0 ] && grep -q newtrk3 '$t/fw/config/unbound_local/b_list.conf'"
 
+    # --only must not install an unselected list's old-URL cache under its new URL.
+    { cat "$t/www/b.txt"; echo "moved1.example CNAME ."; } > "$t/www/c.txt"
+    sed -i "s|/b.txt|/c.txt|" "$t/fw/config/blocklists.env"
+    iscript --only list_a; rc=$?
+    check "only: an unselected list with a new URL is downloaded, not taken from the old cache" \
+        bash -c "[ $rc -eq 0 ] && grep -q moved1 '$t/fw/config/unbound_local/b_list.conf' && grep -q '^# Source: .*/c.txt' '$t/fw/config/unbound_local/b_list.conf'"
+    sed -i "s|/c.txt|/b.txt|" "$t/fw/config/blocklists.env"
+    iscript; rc=$?
+    check "only: back on the old URL, a normal run restores that list" \
+        bash -c "[ $rc -eq 0 ] && ! grep -q moved1 '$t/fw/config/unbound_local/b_list.conf'"
+
+    # Leftovers of killed runs: cache temp files and old --check-url work dirs.
+    printf 'half' > "$t/fw/config/huge_blocklists/cache/.list_a.domains.tmp.4242"
+    mkdir -p "$t/fw/tmp/unbound_check.old111" "$t/fw/tmp/unbound_check.new222"
+    touch -d '2 hours ago' "$t/fw/tmp/unbound_check.old111"
+    iscript; rc=$?
+    check "recovery: a cache temp file of a killed run is removed" \
+        bash -c "[ $rc -eq 0 ] && [ ! -e '$t/fw/config/huge_blocklists/cache/.list_a.domains.tmp.4242' ]"
+    check "recovery: an old --check-url work dir is removed, a recent one (maybe running) is kept" \
+        bash -c "[ ! -e '$t/fw/tmp/unbound_check.old111' ] && [ -d '$t/fw/tmp/unbound_check.new222' ]"
+    rm -rf "$t/fw/tmp/unbound_check.new222"
+
     # A failing list keeps its previous version and says so.
     sed -i "s|b.txt|missing.txt|" "$t/fw/config/blocklists.env"
     iscript --progress; rc=$?
