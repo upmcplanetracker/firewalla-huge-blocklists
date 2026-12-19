@@ -38,7 +38,7 @@ The `.env` format is `LIST_NAME|URL|OUTPUT_FILE`, one list per line. Your `block
 
 ## For other tools
 
-`--status --json`, `--list-env`, `--validate`, `--check-url`, `--only`, `--progress` and `--install-cron` / `--remove-cron` give other tools JSON and step-by-step progress to drive the script. blocktop v2.0.0 uses them for its list management. Optional; the script works the same without them. See [Machine-readable interface](docs/CONFIGURATION.md#machine-readable-interface).
+`--status --json`, `--list-env`, `--validate`, `--check-url`, `--only`, `--progress` and `--install-cron` / `--remove-cron` give other tools JSON and step-by-step progress to drive the script. blocktop v2.0.0+ uses them for its list management (needs script v3.2.0 or newer; any later version works). Optional; the script works the same without them. See [Machine-readable interface](docs/CONFIGURATION.md#machine-readable-interface).
 
 ## Documentation
 
