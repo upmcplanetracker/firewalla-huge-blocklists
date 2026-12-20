@@ -723,11 +723,13 @@ interface_tests() {
         sleep 0.1
     done
 
-    # iscript ARGS... - the script against the temp tree (stdout to $t/out, stderr to $t/err).
+    # iscript ARGS... - the script against the temp tree (stdout to $t/out, stderr to $t/err),
+    # stopped after ITIMEOUT seconds (default 900). IENV=NAME=VALUE overrides one setting,
+    # including the ones fixed here.
     iscript() {
-        env PATH="$t/bin:$PATH" NO_PROXY="127.0.0.1" no_proxy="127.0.0.1" FW_HOME="$t/fw" \
+        timeout "${ITIMEOUT:-900}" env PATH="$t/bin:$PATH" NO_PROXY="127.0.0.1" no_proxy="127.0.0.1" FW_HOME="$t/fw" \
             UNBOUND_BIN=/nonexistent LOG_FILE="$t/update.log" LOCK_FILE="$t/update.lock" \
-            FILE_OWNER="$(id -u):$(id -g)" RETRY_DELAY=0 MAX_RETRIES=1 \
+            FILE_OWNER="$(id -u):$(id -g)" RETRY_DELAY=0 MAX_RETRIES=1 ${IENV:+"$IENV"} \
             bash "$SCRIPT" "$@" > "$t/out" 2> "$t/err"
     }
 
@@ -793,6 +795,36 @@ ENVEOF
     check "check-url: only http(s) URLs (exit 2)" [ "$rc" -eq 2 ]
     check "check-url: installs nothing and leaves no work files" \
         bash -c "[ -z \"\$(ls -A '$t/fw/config/unbound_local')\" ] && [ -z \"\$(ls -A '$t/fw/tmp' 2>/dev/null)\" ]"
+
+    # A server that accepts and never answers: CHECK_MAX_TIME (blocktop sets it to stay
+    # inside its own timeout) must end the check, not curl's 600 s default.
+    python3 -I -c $'import socket\ns = socket.socket()\ns.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\ns.bind(("127.0.0.1", 18082))\ns.listen(8)\nheld = []\nwhile True:\n    held.append(s.accept()[0])' &
+    local hang_pid=$! started
+    sleep 0.5
+    started=$SECONDS
+    ( export CHECK_MAX_TIME=2; ITIMEOUT=30 iscript --check-url http://127.0.0.1:18082/never ); rc=$?
+    check "check-url: CHECK_MAX_TIME ends a check against a server that never answers" \
+        bash -c "[ $rc -eq 2 ] && [ $((SECONDS - started)) -lt 20 ] && grep -q 'download failed' '$t/out'"
+    kill "$hang_pid" 2> /dev/null; wait "$hang_pid" 2> /dev/null
+    ( export WORK_BASE=/nonexistent/work TMPDIR=/nonexistent/tmp; iscript --check-url "http://127.0.0.1:$port/a.txt" ); rc=$?
+    check "check-url: no work dir still answers with a JSON error (exit 1)" \
+        bash -c "[ $rc -eq 1 ] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d[\"ok\"] is False and d[\"error\"]' '$t/out'"
+
+    # --- number settings: checked before anything runs ----------------------------
+    # As raw arithmetic, VERIFY_TIMEOUT=2m skipped the wait and rolled back every good
+    # update, CONFIG_TEST_TIMEOUT=1.5 skipped the config test, MIN_ENTRIES=abc died under
+    # set -u, MAX_SHRINK_PERCENT=150 turned the shrink check off.
+    local bad
+    for bad in VERIFY_TIMEOUT=2m CONFIG_TEST_TIMEOUT=1.5 MIN_ENTRIES=abc MAX_SHRINK_PERCENT=150 \
+               STALE_DAYS=-1 CONFIG_TEST_PORT=70000 MAX_RETRIES=0 CHECK_MAX_TIME=x UNBOUND_PORT=dns \
+               RETRY_DELAY=5s; do
+        IENV="$bad" iscript --status --json; rc=$?
+        check "numbers: ${bad%%=*}='${bad#*=}' is refused before anything runs (exit 1)" \
+            bash -c "[ $rc -eq 1 ] && [ ! -s '$t/out' ] && grep -q '${bad%%=*} must be' '$t/err'"
+    done
+    ( export VERIFY_TIMEOUT=' 090 ' UNBOUND_PORT=8953; IENV=RETRY_DELAY=0.5 iscript --status --json ); rc=$?
+    check "numbers: spaces, leading zeros and a fractional RETRY_DELAY are fine (090 is ninety)" \
+        bash -c "[ $rc -eq 0 ] && grep -q '\"port\":8953' '$t/out'"
 
     # --- updates (root) -------------------------------------------------------
     if [[ $EUID -ne 0 ]]; then
@@ -903,6 +935,31 @@ assert items==["a_list.conf","b_list.conf"], items' "$t/events"
     iscript --status --json
     check "status --json: the failed list is reported with its result" \
         jcheck "$t/out" "[l['result'] for l in d['lists'] if l['name']=='list_b'][0].startswith('failed') and d['last_run']['result'].startswith('partial')"
+    sed -i "s|missing.txt|b.txt|" "$t/fw/config/blocklists.env"
+
+    # The caller stops reading (blocktop's timeout, a dropped SSH session): the run goes on,
+    # and so must its log. tee used to die of SIGPIPE before it wrote the log file.
+    : > "$t/update.log"
+    env PATH="$t/bin:$PATH" NO_PROXY="127.0.0.1" no_proxy="127.0.0.1" FW_HOME="$t/fw" \
+        UNBOUND_BIN=/nonexistent LOG_FILE="$t/update.log" LOCK_FILE="$t/update.lock" \
+        FILE_OWNER="$(id -u):$(id -g)" RETRY_DELAY=0 MAX_RETRIES=1 \
+        bash "$SCRIPT" --force --progress 2> /dev/null | head -n1 > /dev/null
+    check "log: a run whose reader went away still logs to the end" \
+        bash -c "grep -q 'Installed a_list.conf' '$t/update.log' && grep -q 'Update completed' '$t/update.log'"
+
+    # A list file that disappears while --status --json runs (a concurrent run removing
+    # it) must not cut the JSON short. stat fails for it here.
+    echo "list_c|http://127.0.0.1:$port/a.txt|c_list.conf" >> "$t/fw/config/blocklists.env"
+    printf '# Generated by update_dns.sh - DO NOT EDIT MANUALLY\nserver:\n' > "$t/fw/config/unbound_local/c_list.conf"
+    # shellcheck disable=SC2016  # the stub expands $a itself
+    printf '#!/bin/bash\nfor a; do case "$a" in *c_list.conf) exit 1 ;; esac; done\nexec %s "$@"\n' \
+        "$(command -v stat)" > "$t/bin/stat"
+    chmod +x "$t/bin/stat"
+    iscript --status --json; rc=$?
+    rm -f "$t/bin/stat" "$t/fw/config/unbound_local/c_list.conf"
+    sed -i '/^list_c|/d' "$t/fw/config/blocklists.env"
+    check "status --json: a list file vanishing mid-status gives valid JSON (no history for it)" \
+        bash -c "[ $rc -eq 0 ] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); c=[l for l in d[\"lists\"] if l[\"name\"]==\"list_c\"][0]; assert c[\"last_success\"]==0 and c[\"age_days\"] is None' '$t/out'"
 
     if (( FAIL > 0 )); then
         echo "--- last output ---"
