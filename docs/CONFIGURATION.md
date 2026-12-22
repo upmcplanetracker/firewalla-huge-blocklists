@@ -224,15 +224,18 @@ The `update_dns.sh` script includes several safety and convenience features:
 ### Safety
 
 *   **Last-good fallback** – a list that fails to download, returns HTML, has too few entries or shrinks by more than `MAX_SHRINK_PERCENT` (50%) keeps its previous version, so protection never drops
+*   **Size limit** – a download stops at `MAX_LIST_MB` (default 256 MB, also counted after decompression), so a broken or hostile server cannot fill the Firewalla's disk. The list keeps its previous version
 *   **Strict validation** – nothing that could break Unbound's config is ever written. Single-label entries such as `com` are dropped too, because one would block a whole top-level domain (it is also what a line cut short by a truncated download looks like). Set `ALLOW_TLD=true` if you really use a TLD blocklist
 *   **URL changes** – if you point an existing list name at a new URL, the shrink check is skipped for that run, since the old size says nothing about the new list
+*   **Your own entries win** – a domain that a file of yours in `unbound_local/` defines (an allow such as blocktop's `00-blocktop-allow.conf`, a redirect) is left out of the generated lists. When two files define the same name, Unbound uses the one that sorts last (checked on 1.26.1), so a list used to override an allow in a `00-…` file
 *   **Config test before install** – a temporary Unbound must load the new files and actually block a test domain
 *   **Atomic install + automatic rollback** – files are written to hidden temp files (`.name.tmp.PID`, which Unbound's `include: unbound_local/*` skips) and renamed into place, so Unbound never reads a half-written file. If Unbound does not come back healthy and blocking, all files are restored and Unbound is restarted
 *   **No retry loop after a rollback** – an update that was rolled back is not installed again while its content is identical, so a bad update does not restart the live resolver twice on every run. It is retried as soon as a list changes, or with `--force`
-*   **Interrupted runs are recovered** – if a run is killed (OOM killer, power cut, `kill -9`), the next run stops the test Unbound it left behind, deletes its work files (including half-written cache copies, and `--check-url` work directories older than an hour), and, if it was killed while installing, restores the previous files before updating again. A dropped SSH session does not stop a manual run; it finishes and logs to the log file. `--status` shows an interrupted install
+*   **Stopped runs undo themselves** – Ctrl-C or `kill` in the middle of an install restores the previous files (and restarts Unbound on them if needed) before the script exits
+*   **Interrupted runs are recovered** – if a run is killed (OOM killer, power cut, `kill -9`), the next run stops the test Unbound it left behind, deletes its work files (including half-written cache copies, and `--check-url` work directories older than an hour), and, if it was killed while installing, restores the previous files before updating again. If that run had already restarted Unbound with the files that are taken back, Unbound is restarted too, even when the new run then stops early. A run killed after its install was verified is not undone. A dropped SSH session does not stop a manual run; it finishes and logs to the log file. `--status` shows an interrupted install
 *   **DoT-safe** – every generated file has its own `server:` clause; `unbound_custom.conf` is never changed except to remove `include:` lines older versions added
 *   **Locking** – a manual run and the cron job never overlap
-*   **Crontab-safe** – `user_crontab` is rewritten through a temp file in the same folder, and `pi`'s live crontab is only changed when it could be read, so a failed `crontab -l` can never wipe Firewalla's own jobs
+*   **Crontab-safe** – `user_crontab` is rewritten through a temp file in the same folder, and `pi`'s live crontab is only changed when it could be read, so a failed `crontab -l` can never wipe Firewalla's own jobs. If the other lines cannot be copied (full disk), nothing is written. A schedule is checked field by field before it is saved, because `cron` refuses a whole crontab for one bad line
 *   **Respects the app** – if Unbound is not running (not selected in the app), the lists are installed but Unbound is not started
 
 ### Efficiency
@@ -264,7 +267,7 @@ The `update_dns.sh` script includes several safety and convenience features:
 | `--progress` | Also print one `##PROGRESS {json}` line per step of a run |
 | `--status --json`, `--list-env`, `--validate`, `--check-url URL` | JSON output for other tools; no root needed, nothing is changed |
 
-Advanced settings are environment variables, e.g. `sudo MAX_SHRINK_PERCENT=80 /home/pi/update_dns.sh`: `MIN_ENTRIES`, `MAX_SHRINK_PERCENT`, `DEDUPE`, `ALLOW_TLD`, `BLOCK_ACTION` (`always_null`, `always_nxdomain`, `always_refuse`; keep `always_null` if you use the monitoring commands), `CONFIG_TEST`, `CONFIG_TEST_PORT`, `CONFIG_TEST_TIMEOUT`, `VERIFY_TIMEOUT`, `STALE_DAYS`, `MAX_RETRIES`, `RETRY_DELAY`, `CHECK_MAX_MB`, `CHECK_MAX_TIME`. Number settings must be whole numbers in a sensible range (`MAX_SHRINK_PERCENT` 0-100, timeouts 1-3600 s, ports 1-65535; `RETRY_DELAY` may be a fraction such as `0.5`); `2m`, `1.5` or a word stops the script before it changes anything, with the setting named. On/off settings (`DEDUPE`, `ALLOW_TLD`, `CONFIG_TEST`, `DRY_RUN`, `QUIET`, `FORCE`) accept `on`/`off`, `true`/`false`, `yes`/`no`, `y`/`n`, `1`/`0` or `enable`/`disable`, in any case; anything else stops the script before it changes anything. Downloaded lists are cached in `/home/pi/.firewalla/config/huge_blocklists/` together with the state file, the backup of the last install, and two small markers: `install.pending` (an install is in progress or was interrupted) and `rolled_back.sum` (the last update was rolled back).
+Advanced settings are environment variables, e.g. `sudo MAX_SHRINK_PERCENT=80 /home/pi/update_dns.sh`: `MIN_ENTRIES`, `MAX_LIST_MB`, `MAX_SHRINK_PERCENT`, `DEDUPE`, `ALLOW_TLD`, `BLOCK_ACTION` (`always_null`, `always_nxdomain`, `always_refuse`; keep `always_null` if you use the monitoring commands), `CONFIG_TEST`, `CONFIG_TEST_PORT`, `CONFIG_TEST_TIMEOUT`, `VERIFY_TIMEOUT`, `STALE_DAYS`, `MAX_RETRIES`, `RETRY_DELAY`, `CHECK_MAX_MB`, `CHECK_MAX_TIME`. Number settings must be whole numbers in a sensible range (`MAX_SHRINK_PERCENT` 0-100, timeouts 1-3600 s, ports 1-65535; `RETRY_DELAY` may be a fraction such as `0.5`); `2m`, `1.5` or a word stops the script before it changes anything, with the setting named. On/off settings (`DEDUPE`, `ALLOW_TLD`, `CONFIG_TEST`, `DRY_RUN`, `QUIET`, `FORCE`) accept `on`/`off`, `true`/`false`, `yes`/`no`, `y`/`n`, `1`/`0` or `enable`/`disable`, in any case; anything else stops the script before it changes anything. Downloaded lists are cached in `/home/pi/.firewalla/config/huge_blocklists/` together with the state file, the backup of the last install, and three small markers: `install.pending` (an install is in progress or was interrupted), `restart.pending` (Unbound still has to be restarted on restored files) and `rolled_back.sum` (the last update was rolled back).
 
 * * *
 
@@ -500,7 +503,7 @@ If an external list blocks a site you need:
 
 **Why this works:** The Firewalla DNS Booster sees your traffic first. If it sees an "Allow" rule, it resolves the IP immediately and never forwards the request to Unbound's blocklist.
 
-**Unbound-level allow (optional):** a `local-zone: "example.com." transparent` line in its own file that sorts before the lists (e.g. `unbound_local/00-blocktop-allow.conf`, starting with `server:`) unblocks a name in Unbound itself. This script never touches files it didn't generate, so the allow survives every update. [blocktop](#working-with-firewalla-unbound-blocktop)'s drill-down prints these commands for any blocked domain and lists your allows; with `LIST_MANAGE=on` it can also run them for you and undo them. Don't allow a domain that is the **first entry** of one of your list files: the update's config test checks that this domain is still blocked, and fails the update if it isn't.
+**Unbound-level allow (optional):** a `local-zone: "example.com." transparent` line in a file of your own in `unbound_local/` (e.g. `00-blocktop-allow.conf`, starting with `server:`) unblocks a name in Unbound itself. This script never touches files it didn't generate, so the allow survives every update, and from v3.2.7 the next update also leaves that name out of the generated lists, so the allow holds whatever the file order. [blocktop](#working-with-firewalla-unbound-blocktop)'s drill-down prints these commands for any blocked domain and lists your allows; with `LIST_MANAGE=on` it can also run them for you and undo them.
 
 * * *
 
@@ -764,7 +767,7 @@ If you need to update the script to a newer version:
 
 ## Contributing
 
-Found a bug or have an improvement? Run the tests first (`sudo tests/run_tests.sh` on any Linux box with `unbound`, `dnsutils` and `python3`; `tests/run_tests.sh unit` needs nothing), then feel free to:
+Found a bug or have an improvement? Run the tests first (`sudo tests/run_tests.sh` on any Linux box with `unbound`, `dnsutils` and `python3`; `tests/run_tests.sh unit` needs nothing). CI runs the same tests and ShellCheck on every pull request. Then feel free to:
 
 *   Open an issue
 *   Submit a pull request
