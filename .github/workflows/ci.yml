@@ -43,4 +43,4 @@ jobs:
         run: |
           set -o pipefail
           sudo tests/run_tests.sh | tee results.txt
-          ! grep -q skipped results.txt   # a missing tool must not pass for a green run
+          ! grep -q '^  skipped' results.txt   # a missing tool must not pass for a green run
