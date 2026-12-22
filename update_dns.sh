@@ -1037,8 +1037,8 @@ fetch_list() {
 # domain is dropped when a parent domain is blocked anyway (a local-zone
 # covers every subdomain), which saves a lot of memory with overlapping lists.
 # A name the user defined in a file of their own (an allow, a redirect) is left
-# out: two definitions of one zone make Unbound keep only one of them, and which
-# one depends on file order and version, so an allow could be silently ignored.
+# out: of two files that define a zone, Unbound uses the one that sorts last
+# (checked on 1.26.1), so a list silently overrode an allow in a 00-... file.
 build_outputs() {
     local i n=0 base body own="$WORK_DIR/own_zones" kept
     local -a srcs=() bodies=() idx=()
