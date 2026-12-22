@@ -35,7 +35,7 @@ check() {
 # =============================================================================
 
 unit_tests() {
-    local tmp out stats
+    local tmp out stats rc
     tmp=$(mktemp -d)
     echo "# Unit tests"
 
@@ -210,6 +210,41 @@ EOF
     check "corrupt state values are treated as 0, never evaluated" \
         bash -c "grep -q 's=0 r=0' <<< '$out' && [ ! -e '$tmp/pwned' ] && [ ! -e '$tmp/pwned2' ]"
 
+    # A success time in the future (saved while the clock was wrong) or with a leading
+    # zero (octal in arithmetic): unknown, or the list would never count as stale.
+    printf 'later|%s|5|0|ok\noctal|0899|5|0|ok\nfine|1700000000|5|0|ok\n' "$(( $(date +%s) + 400 * 86400 ))" > "$tmp/state"
+    # shellcheck disable=SC2034  # read by the sourced load_state
+    out=$(STATE_FILE="$tmp/state"; load_state; echo "${STATE_SUCCESS[later]} ${STATE_SUCCESS[octal]} ${STATE_SUCCESS[fine]}")
+    check "state times in the future or in octal are treated as unknown" [ "$out" == "0 0 1700000000" ]
+
+    # user_crontab holds the user's other jobs too: a failed copy (disk full, read error)
+    # must leave it alone. It was replaced by an empty file.
+    echo "5 5 * * * /home/pi/other.sh" > "$tmp/user_crontab"
+    # shellcheck disable=SC2034,SC2317,SC2329  # used by the sourced write_user_crontab
+    ( USER_CRONTAB="$tmp/user_crontab"; grep() { return 2; }; write_user_crontab "" ) > /dev/null 2>&1; rc=$?
+    check "user_crontab: a failed copy leaves the other jobs in place" \
+        bash -c "[ $rc -ne 0 ] && grep -q other.sh '$tmp/user_crontab' && [ -z \"\$(ls -A '$tmp' | grep '^\.user_crontab')\" ]"
+
+    # The user's own Unbound settings: same rule when the redundant include is removed.
+    mkdir -p "$tmp/ul" "$tmp/work/out"
+    printf 'server:\n    hide-identity: yes\ninclude: %s/x.conf\n' "$tmp/ul" > "$tmp/ul/unbound_custom.conf"
+    # shellcheck disable=SC2034,SC2317,SC2329  # used by the sourced plan_changes
+    ( UNBOUND_LOCAL_DIR="$tmp/ul"; UNBOUND_CUSTOM_CONF="$tmp/ul/unbound_custom.conf"; WORK_DIR="$tmp/work"
+      LIST_NAMES=(); LIST_OUTPUTS=(); LIST_SRC=()
+      grep() { [[ "$1" == -vE ]] && return 2; command grep "$@"; }
+      plan_changes ) > /dev/null 2>&1; rc=$?
+    check "unbound_custom.conf: a failed copy stops the run instead of being installed" [ "$rc" -eq 1 ]
+
+    # cron refuses a whole crontab for one bad line, so only valid schedules are saved.
+    local sched
+    for sched in "17 4 * * *" "0 */12 * * 0" "5,35 2-10/3 1 jan-MAR mon,fri" "59 23 31 12 7"; do
+        check "cron schedule '$sched' is accepted" cron_schedule_ok "$sched"
+    done
+    for sched in "every day at four am" "61 4 * * *" "17 24 * * *" "17 3/2 * * *" "17 5-2 * * *" \
+                 "17 4 0 * *" "17 4 * 13 *" "17 4 * * 8" "17 */0 * * *" "17 4, * * *" "17 4 * *" "17 4 * * * x"; do
+        if cron_schedule_ok "$sched"; then fail "cron schedule '$sched' is refused"; else pass "cron schedule '$sched' is refused"; fi
+    done
+
     # atomic_copy never leaves a visible partial file.
     echo old > "$tmp/target.conf"
     if atomic_copy "$tmp/nope" "$tmp/target.conf" 2>/dev/null; then
@@ -319,6 +354,7 @@ PIDF="$E2E/unbound.pid"
 alive() { [[ -f "\$PIDF" ]] && kill -0 "\$(cat "\$PIDF")" 2>/dev/null; }
 case "\$1" in
   is-active) alive ;;
+  is-failed) exit 1 ;;
   show) alive && cat "\$PIDF" || echo 0 ;;
   stop) alive && kill "\$(cat "\$PIDF")"; sleep 0.5; rm -f "\$PIDF" ;;
   restart|start)
@@ -350,17 +386,21 @@ case "\$1" in
 esac
 EOF
     # sync stub: with kill_on_sync present, SIGKILL the script at the end of
-    # install_changes (files installed, Unbound not yet restarted).
+    # install_changes (files installed, Unbound not yet restarted). With kill_on_cache,
+    # SIGKILL it when it writes the cache (Unbound verified, clean-up not done).
     cat > "$E2E/bin/sync" << EOF
 #!/bin/bash
-if [[ -f "$E2E/kill_on_sync" ]]; then rm -f "$E2E/kill_on_sync"; kill -9 \$PPID; fi
+if [[ \$# -eq 0 && -f "$E2E/kill_on_sync" ]]; then rm -f "$E2E/kill_on_sync"; kill -9 \$PPID; fi
+if [[ "\$*" == */cache/* && -f "$E2E/kill_on_cache" ]]; then rm -f "$E2E/kill_on_cache"; kill -9 \$PPID; fi
 exit 0
 EOF
     # dig wrapper: with slow_dig present, queries to the test port hang, so
-    # a run can be interrupted while its test Unbound is up.
+    # a run can be interrupted while its test Unbound is up. With slow_live the
+    # script's queries to the live Unbound get no answer (it stays in the verify step).
     cat > "$E2E/bin/dig" << EOF
 #!/bin/bash
 [[ -f "$E2E/slow_dig" && "\$*" == *18953* ]] && sleep 3
+[[ -f "$E2E/slow_live" && "\$*" == *8953* && "\$*" != *18953* && "\$*" != *+short* ]] && { sleep 1; exit 9; }
 exec $(command -v dig) "\$@"
 EOF
     chmod +x "$E2E/bin/"*
@@ -405,6 +445,15 @@ test_unbound_pids() {
 wait_for_test_unbound() {
     for _ in $(seq 1 100); do
         [[ -n "$(test_unbound_pids)" ]] && return 0
+        sleep 0.2
+    done
+    return 1
+}
+
+# wait_for_restart OLD_PID - wait (max 30s) until the live Unbound is another process.
+wait_for_restart() {
+    for _ in $(seq 1 150); do
+        [[ -n "$(live_pid)" && "$(live_pid)" != "$1" ]] && { sleep 0.5; return 0; }
         sleep 0.2
     done
     return 1
@@ -574,6 +623,74 @@ EOF
     check "after SIGKILL: new list live" [ "$(lookup killed.example)" == "0.0.0.0" ]
     check "after SIGKILL: pending marker cleared" [ ! -e "$E2E/fw/config/huge_blocklists/install.pending" ]
 
+    # --- 9b2. stopped (TERM) while the new lists are being verified ----------
+    # Undone at once. Before, unverified lists stayed live until the next run.
+    echo "termed.example" >> "$E2E/www/a.txt"
+    cp "$LOCAL/a_list.conf" "$E2E/a_before"
+    pid1=$(live_pid)
+    touch "$E2E/slow_live"
+    start_script
+    wait_for_restart "$pid1"
+    kill -TERM "$SCRIPT_PID"; wait "$SCRIPT_PID"; RC=$?
+    rm -f "$E2E/slow_live"
+    check "TERM while verifying: files restored before it exits" \
+        bash -c "[ $RC -eq 130 ] && cmp -s '$E2E/a_before' '$LOCAL/a_list.conf' && [ ! -e '$E2E/fw/config/huge_blocklists/install.pending' ]"
+    check "TERM while verifying: Unbound runs the restored lists" \
+        bash -c "[ \"\$(dig +short -p 8953 @127.0.0.1 ads7.example)\" == 0.0.0.0 ] && [ \"\$(dig +time=1 +tries=1 +short -p 8953 @127.0.0.1 termed.example)\" != 0.0.0.0 ]"
+
+    # --- 9b3. SIGKILLed while verifying, and the next run stops early --------
+    # It restores the files; Unbound must be restarted on them although nothing is
+    # installed. Before, it went on with the unverified lists (or stayed crashed).
+    pid1=$(live_pid)
+    touch "$E2E/slow_live"
+    start_script
+    wait_for_restart "$pid1"
+    kill -9 "$SCRIPT_PID"; wait "$SCRIPT_PID" 2>/dev/null
+    rm -f "$E2E/slow_live"
+    sleep 2   # the orphaned dig
+    check "SIGKILL while verifying: the unverified list is live" [ "$(lookup termed.example)" == "0.0.0.0" ]
+    cp "$E2E/fw/config/blocklists.env" "$E2E/env.kept"
+    echo "# nothing enabled" > "$E2E/fw/config/blocklists.env"
+    run_script
+    check "early stop after a recovery: exit 1, files restored" \
+        bash -c "[ $RC -eq 1 ] && cmp -s '$E2E/a_before' '$LOCAL/a_list.conf'"
+    check "early stop after a recovery: Unbound restarted on the restored files" \
+        bash -c "[ \"\$(dig +time=1 +tries=1 +short -p 8953 @127.0.0.1 termed.example)\" != 0.0.0.0 ] && [ ! -e '$E2E/fw/config/huge_blocklists/restart.pending' ]"
+    cp "$E2E/env.kept" "$E2E/fw/config/blocklists.env"
+    run_script
+    check "after it: the update is installed" [ "$(lookup termed.example)" == "0.0.0.0" ]
+
+    # --- 9b4. SIGKILLed after Unbound was verified, before the cache ----------
+    # The next run must not undo a good install, nor bring the older version back from
+    # the cache (--only, or a failed download).
+    echo "late.example" >> "$E2E/www/a.txt"
+    touch "$E2E/kill_on_cache"
+    run_script
+    check "SIGKILL after verify: run died with the new list live" \
+        bash -c "[ $RC -eq 137 ] && [ \"\$(dig +short -p 8953 @127.0.0.1 late.example)\" == 0.0.0.0 ]"
+    pid1=$(live_pid)
+    run_script --only list_b
+    check "SIGKILL after verify: next run keeps the verified list, no restart" \
+        bash -c "[ $RC -eq 0 ] && grep -q '\"late.example' '$LOCAL/a_list.conf' && [ '$(live_pid)' == '$pid1' ] && [ ! -e '$E2E/fw/config/huge_blocklists/install.pending' ]"
+
+    # --- 9b5. names the user allowed ------------------------------------------
+    # A listed name that is also allowed is defined twice, and Unbound keeps only one: with
+    # some file orders the allow was ignored, with others it held but, if the name was the
+    # first of its list, failed the config test of every later update.
+    local allow
+    for allow in 00-blocktop-allow.conf zzz-mine.conf; do
+        printf 'server:\n    local-zone: "ADS1.example." static\n    local-zone: "trk7.example" transparent\n' > "$LOCAL/$allow"
+        echo "with-$allow.example" >> "$E2E/www/a.txt"
+        run_script
+        check "allowed names ($allow): updates still install" \
+            bash -c "[ $RC -eq 0 ] && [ \"\$(dig +short -p 8953 @127.0.0.1 with-$allow.example)\" == 0.0.0.0 ]"
+        check "allowed names ($allow): the allow holds, the rest of the list still blocks" \
+            bash -c "[ -z \"\$(dig +short -p 8953 @127.0.0.1 ads1.example)\" ] && ! grep -q '\"trk7.example' '$LOCAL/zz_list.conf' && [ \"\$(dig +short -p 8953 @127.0.0.1 ads2.example)\" == 0.0.0.0 ]"
+        rm -f "$LOCAL/$allow"
+        run_script
+        check "allowed names ($allow): blocked again once the allow is gone" [ "$(lookup ads1.example)" == "0.0.0.0" ]
+    done
+
     # --- 9c. run SIGKILLed during the config test ---------------------------
     echo "killed2.example" >> "$E2E/www/a.txt"
     touch "$E2E/slow_dig"
@@ -664,6 +781,9 @@ EOF
     check "install-cron: live pi crontab updated, other jobs kept" \
         bash -c "grep -q 'update_dns.sh' '$E2E/cron/pi' && grep -q 'other.sh' '$E2E/cron/pi'"
     check "install-cron: old root crontab entry removed" bash -c "! grep -q update_dns.sh '$E2E/cron/root'"
+    run_script --install-cron "every day at four am"
+    check "install-cron: a schedule cron would refuse is not saved" \
+        bash -c "[ $RC -eq 1 ] && grep -q '^30 3 ' '$E2E/fw/config/user_crontab' && grep -q '^30 3 ' '$E2E/cron/pi'"
     run_script --install-cron
     check "install-cron: re-running replaces instead of duplicating" [ "$(grep -c update_dns.sh "$E2E/fw/config/user_crontab")" -eq 1 ]
     run_script --remove-cron
@@ -714,7 +834,8 @@ interface_tests() {
     for (( i = 1; i <= 200; i++ )); do echo "trk$i.example CNAME ."; done > "$t/www/b.txt"
     echo '<!DOCTYPE html><html><body>nope</body></html>' > "$t/www/html.txt"
     printf 'a.example\nb.example\n' > "$t/www/short.txt"
-    printf '#!/bin/bash\ncase "$1" in is-active) exit 3 ;; *) exit 0 ;; esac\n' > "$t/bin/systemctl"
+    # shellcheck disable=SC2016  # the stub expands $1 itself
+    printf '#!/bin/bash\ncase "$1" in is-active) exit 3 ;; is-failed) exit 1 ;; *) exit 0 ;; esac\n' > "$t/bin/systemctl"
     chmod +x "$t/bin/systemctl"
     (cd "$t/www" && exec python3 -m http.server "$port" --bind 127.0.0.1 > /dev/null 2>&1) &
     http_pid=$!
@@ -805,6 +926,23 @@ ENVEOF
     ( export CHECK_MAX_TIME=2; ITIMEOUT=30 iscript --check-url http://127.0.0.1:18082/never ); rc=$?
     check "check-url: CHECK_MAX_TIME ends a check against a server that never answers" \
         bash -c "[ $rc -eq 2 ] && [ $((SECONDS - started)) -lt 20 ] && grep -q 'download failed' '$t/out'"
+    kill "$hang_pid" 2> /dev/null; wait "$hang_pid" 2> /dev/null
+    # A server that never stops sending, without a Content-Length: only the size limit
+    # keeps it from filling the disk.
+    python3 -I -c $'import socket\ns = socket.socket()\ns.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\ns.bind(("127.0.0.1", 18083))\ns.listen(8)\nwhile True:\n    c = s.accept()[0]\n    try:\n        c.recv(4096); c.sendall(b"HTTP/1.0 200 OK\\r\\n\\r\\n")\n        while True: c.sendall(b"0.0.0.0 ads.example\\n" * 4096)\n    except OSError: pass' &
+    hang_pid=$!
+    sleep 0.5
+    IENV=CHECK_MAX_MB=2 ITIMEOUT=60 iscript --check-url http://127.0.0.1:18083/endless; rc=$?
+    check "check-url: an endless download stops at CHECK_MAX_MB" \
+        bash -c "[ $rc -eq 2 ] && grep -q 'larger than CHECK_MAX_MB' '$t/out'"
+    if [[ $EUID -eq 0 ]]; then
+        mkdir -p "$t/fw/config"
+        echo "endless|http://127.0.0.1:18083/endless|endless.conf" > "$t/fw/config/blocklists.env"
+        IENV=MAX_LIST_MB=2 ITIMEOUT=60 iscript; rc=$?
+        check "update: an endless download stops at MAX_LIST_MB" \
+            bash -c "[ $rc -eq 2 ] && grep -q 'larger than MAX_LIST_MB' '$t/out'"
+        rm -rf "$t/fw/config/huge_blocklists"
+    fi
     kill "$hang_pid" 2> /dev/null; wait "$hang_pid" 2> /dev/null
     ( export WORK_BASE=/nonexistent/work TMPDIR=/nonexistent/tmp; iscript --check-url "http://127.0.0.1:$port/a.txt" ); rc=$?
     check "check-url: no work dir still answers with a JSON error (exit 1)" \

@@ -1,0 +1,46 @@
+name: ci
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, ${{ matrix.awk }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, awk: mawk }  # what FireOS is built on
+          - { os: ubuntu-24.04, awk: gawk }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Unbound, dig, awk and shellcheck
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq unbound dns-root-data dnsutils shellcheck mawk gawk
+          sudo update-alternatives --set awk "/usr/bin/${{ matrix.awk }}"
+          # The tests run their own Unbound from a temp dir: no packaged service, and no
+          # AppArmor profile that only allows /etc/unbound.
+          sudo systemctl disable --now unbound || true
+          sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.unbound || true
+      - name: Syntax
+        run: bash -n update_dns.sh tests/run_tests.sh
+      - name: ShellCheck
+        run: shellcheck update_dns.sh tests/run_tests.sh
+      - name: Unit, interface and end-to-end tests (real Unbound)
+        run: |
+          set -o pipefail
+          sudo tests/run_tests.sh | tee results.txt
+          ! grep -q skipped results.txt   # a missing tool must not pass for a green run
