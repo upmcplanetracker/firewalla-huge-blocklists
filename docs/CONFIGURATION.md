@@ -43,7 +43,7 @@ The script can automatically detect and convert the following formats to Unbound
 | Wildcard | `*.example.com` | Blocks entire domain and all subdomains |
 | Hosts File | `0.0.0.0 example.com` or `127.0.0.1 example.com` | Extracts domain names |
 | Adblock | <code>&#124;&#124;example.com^</code> | Used by uBlock Origin, Pi-hole, AdGuard |
-| DNSMasq | `address=/example.com/0.0.0.0`, `local=/example.com/`, `server=/example.com/` | Used by some router firmwares |
+| DNSMasq | `address=/example.com/0.0.0.0`, `local=/example.com/`, `server=/example.com/` | Used by some router firmwares. A line may name several domains. `server=`/`local=` with a target (`/#`, `/10.0.0.1`) is a forward or an allow and is skipped |
 | Plain Domains | `example.com` | One domain per line (HaGeZi `wildcard/*-onlydomains.txt`) |
 
 Formats are recognised line by line, so a list may even mix them. Adblock rules that are not whole-domain blocks (`||x.com/path`, `$third-party`, `@@` exceptions) RPZ `rpz-passthru` allow entries, and RPZ IP/nameserver/client triggers (`*.rpz-ip`, `*.rpz-nsip`, `*.rpz-nsdname`, `*.rpz-client-ip`, which a `local-zone` cannot express) are skipped. If a download yields too few valid domains, the list is **skipped** and its previous version stays active.
@@ -108,7 +108,7 @@ The script will show output like:
     [timestamp] ✓ Created .env configuration template at /home/pi/.firewalla/config/blocklists.env
     [timestamp] ℹ Please edit /home/pi/.firewalla/config/blocklists.env to customize your blocklists
 
-**Important:** The script will **never overwrite** this file once it exists. Your edits are safe.
+**Important:** The script will **never overwrite** this file once it exists. Your edits are safe. The template is only written on a first run: if the file is missing while lists are installed (lost, or a typo in `--env`), the run stops with an error and changes nothing, instead of starting over with the default list.
 
 #### Option B: Download the .env file directly
 
@@ -136,6 +136,8 @@ Whether you used Option A or B, edit the file to enable the lists you want:
 Each line defines one blocklist. To enable a list, remove the `#` at the start of its line. To disable a list, add a `#` to comment it out. `OUTPUT_FILE` can be just a file name (`oisd_big.conf`) or a full path, but it must be inside `/home/pi/.firewalla/config/unbound_local/`, end in `.conf` and not start with a `.` (Unbound skips hidden files). Lists higher in the file win when de-duplicating, so put your main list first.
 
 If a line is invalid (a typo in the URL, a stray character, a duplicate name), the script skips it, logs a warning, exits with status `2`, and **removes no lists at all on that run**, so a typo never silently deletes a list you still want. Fix the line and run it again.
+
+An `OUTPUT_FILE` that already exists and holds your own Unbound settings (an allow file, logging or DoT options) counts as an invalid line: the script never replaces such a file. A list you once saved there by hand is taken over.
 
 **Example with multiple lists enabled:**
 
@@ -209,7 +211,7 @@ The script restarts Unbound itself when something changed. Check the result:
     # Or your own schedule (standard 5-field cron format)
     sudo /home/pi/update_dns.sh --install-cron "30 3 * * 0"
 
-This writes the entry to `user_crontab`, activates it immediately in `pi`'s crontab (no Firewalla restart needed), and removes any old `update_dns.sh` entry from root's crontab. The job runs `sudo /home/pi/update_dns.sh --quiet`. Running it again replaces the schedule. To remove it:
+This writes the entry to `user_crontab`, activates it immediately in `pi`'s crontab (no Firewalla restart needed), and removes any old `update_dns.sh` entry from root's crontab. The job runs `sudo /home/pi/update_dns.sh --quiet`. Running it again replaces the schedule. With `--env FILE` the entry keeps that file. Other settings given as environment variables are not saved in the entry. To remove it:
 
     sudo /home/pi/update_dns.sh --remove-cron
 
@@ -227,7 +229,7 @@ The `update_dns.sh` script includes several safety and convenience features:
 *   **Size limit** – a download stops at `MAX_LIST_MB` (default 256 MB, also counted after decompression), so a broken or hostile server cannot fill the Firewalla's disk. The list keeps its previous version
 *   **Strict validation** – nothing that could break Unbound's config is ever written. Single-label entries such as `com` are dropped too, because one would block a whole top-level domain (it is also what a line cut short by a truncated download looks like). Set `ALLOW_TLD=true` if you really use a TLD blocklist
 *   **URL changes** – if you point an existing list name at a new URL, the shrink check is skipped for that run, since the old size says nothing about the new list
-*   **Your own entries win** – a domain that a file of yours in `unbound_local/` defines (an allow such as blocktop's `00-blocktop-allow.conf`, a redirect) is left out of the generated lists. When two files define the same name, Unbound uses the one that sorts last (checked on 1.26.1), so a list used to override an allow in a `00-…` file
+*   **Your own entries win** – a domain that a file of yours in `unbound_local/` defines (an allow such as blocktop's `00-blocktop-allow.conf`, a redirect) is left out of the generated lists. When two files define the same name, Unbound uses the one that sorts last (checked on 1.26.1), so a list used to override an allow in a `00-…` file. Allowing `example.com` allows that name and the subdomains no list names; a subdomain that a list blocks by name (`evil.example.com`) stays blocked unless you allow it too
 *   **Config test before install** – a temporary Unbound must load the new files and actually block a test domain
 *   **Atomic install + automatic rollback** – files are written to hidden temp files (`.name.tmp.PID`, which Unbound's `include: unbound_local/*` skips) and renamed into place, so Unbound never reads a half-written file. If Unbound does not come back healthy and blocking, all files are restored and Unbound is restarted
 *   **No retry loop after a rollback** – an update that was rolled back is not installed again while its content is identical, so a bad update does not restart the live resolver twice on every run. It is retried as soon as a list changes, or with `--force`
@@ -235,7 +237,7 @@ The `update_dns.sh` script includes several safety and convenience features:
 *   **Interrupted runs are recovered** – if a run is killed (OOM killer, power cut, `kill -9`), the next run stops the test Unbound it left behind, deletes its work files (including half-written cache copies, and `--check-url` work directories older than an hour), and, if it was killed while installing, restores the previous files before updating again. If that run had already restarted Unbound with the files that are taken back, Unbound is restarted too, even when the new run then stops early. A run killed after its install was verified is not undone. A dropped SSH session does not stop a manual run; it finishes and logs to the log file. `--status` shows an interrupted install
 *   **DoT-safe** – every generated file has its own `server:` clause; `unbound_custom.conf` is never changed except to remove `include:` lines older versions added
 *   **Locking** – a manual run and the cron job never overlap
-*   **Crontab-safe** – `user_crontab` is rewritten through a temp file in the same folder, and `pi`'s live crontab is only changed when it could be read, so a failed `crontab -l` can never wipe Firewalla's own jobs. If the other lines cannot be copied (full disk), nothing is written. A schedule is checked field by field before it is saved, because `cron` refuses a whole crontab for one bad line
+*   **Crontab-safe** – `user_crontab` is rewritten through a temp file in the same folder, and `pi`'s live crontab is only changed when it could be read, so a failed `crontab -l` can never wipe Firewalla's own jobs. If the other lines cannot be copied (full disk), nothing is written. A schedule is checked field by field before it is saved, because `cron` refuses a whole crontab for one bad line. Only this script's own entries are replaced or removed (its file name as a whole word, or the `# firewalla-huge-blocklists` tag)
 *   **Respects the app** – if Unbound is not running (not selected in the app), the lists are installed but Unbound is not started
 
 ### Efficiency

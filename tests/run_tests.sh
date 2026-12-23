@@ -245,6 +245,39 @@ EOF
         if cron_schedule_ok "$sched"; then fail "cron schedule '$sched' is refused"; else pass "cron schedule '$sched' is refused"; fi
     done
 
+    # dnsmasq lines may name several domains, and server=/x/TARGET forwards or allows x.
+    # Only the first name was taken, and forwards and allows were blocked.
+    printf '%s\n' 'address=/one.example/two.example/0.0.0.0' 'address=/hash.example/#' \
+        'server=/allowed.example/#' 'server=/corp.example/10.0.0.1' 'local=/blk.example/' \
+        'address=/cut.exam' > "$tmp/dnsmasq.txt"
+    normalise_to_domains "$tmp/dnsmasq.txt" "$tmp/dnsmasq.out" > /dev/null
+    check "dnsmasq: every name of a line is taken, forwards, allows and cut lines are not" \
+        [ "$(tr '\n' ' ' < "$tmp/dnsmasq.out")" == "blk.example hash.example one.example two.example " ]
+
+    # Which crontab lines are this script's. Another job was deleted for containing the
+    # name, and a copy saved under another name was never found again.
+    printf '%s\n' '0 1 * * * /home/pi/backup_update_dns.sh' '# 1 1 * * * sudo /home/pi/update_dns.sh' \
+        '2 2 * * * sudo /home/pi/update_dns.sh --quiet' '3 3 * * * sudo /x/lists.sh --quiet # firewalla-huge-blocklists' > "$tmp/crontab"
+    check "cron: only this script's entries are filtered out" \
+        [ "$(filter_cron < "$tmp/crontab")" == "0 1 * * * /home/pi/backup_update_dns.sh" ]
+    check "cron: a commented-out entry is not the schedule" \
+        [ "$(cron_when "$(cron_entry < "$tmp/crontab")")" == "2 2 * * *" ]
+    check "cron: an @daily entry is shown as such" [ "$(cron_when "@daily sudo /home/pi/update_dns.sh")" == "@daily" ]
+    # shellcheck disable=SC1003  # a literal backslash
+    check "cron: spaces and % in a path survive cron and the shell" [ "$(cron_path "/a b/50%.sh")" == '/a\ b/50\%.sh' ]
+
+    # An output file that is somebody's settings, not a list, is never taken over.
+    printf 'server:\n    logfile: "/log/x"\n' > "$tmp/settings.conf"
+    printf 'server:\n    local-zone: "ok.example." transparent\n' > "$tmp/allow.conf"
+    printf '# old\nserver:\nlocal-zone: "a.example" redirect\nlocal-data: "a.example A 0.0.0.0"\nlocal-zone: "b.example." always_null\n' > "$tmp/bylist.conf"
+    check "a settings file and an allow file are recognised as the user's own" \
+        bash -c "source '$SCRIPT'; holds_other_config '$tmp/settings.conf' && holds_other_config '$tmp/allow.conf'"
+    if holds_other_config "$tmp/bylist.conf" || holds_other_config "$tmp/none.conf"; then
+        fail "a list installed by hand may still be taken over"
+    else
+        pass "a list installed by hand may still be taken over"
+    fi
+
     # atomic_copy never leaves a visible partial file.
     echo old > "$tmp/target.conf"
     if atomic_copy "$tmp/nope" "$tmp/target.conf" 2>/dev/null; then
@@ -1098,6 +1131,73 @@ assert items==["a_list.conf","b_list.conf"], items' "$t/events"
     sed -i '/^list_c|/d' "$t/fw/config/blocklists.env"
     check "status --json: a list file vanishing mid-status gives valid JSON (no history for it)" \
         bash -c "[ $rc -eq 0 ] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); c=[l for l in d[\"lists\"] if l[\"name\"]==\"list_c\"][0]; assert c[\"last_success\"]==0 and c[\"age_days\"] is None' '$t/out'"
+
+    # A closed terminal sends HUP to every process of the run, not only to bash: curl died
+    # of it and the list failed (systemctl: a good update was rolled back).
+    printf '#!/bin/bash\nsleep 2\nexec %s "$@"\n' "$(command -v curl)" > "$t/bin/curl"
+    chmod +x "$t/bin/curl"
+    env PATH="$t/bin:$PATH" NO_PROXY="127.0.0.1" no_proxy="127.0.0.1" FW_HOME="$t/fw" \
+        UNBOUND_BIN=/nonexistent LOG_FILE="$t/update.log" LOCK_FILE="$t/update.lock" \
+        FILE_OWNER="$(id -u):$(id -g)" RETRY_DELAY=0 MAX_RETRIES=1 \
+        setsid bash "$SCRIPT" > "$t/out" 2> "$t/err" &
+    local group=$!
+    sleep 1
+    kill -HUP -- "-$group"
+    wait "$group"; rc=$?
+    rm -f "$t/bin/curl"
+    check "hangup: a closed terminal does not fail the download in progress" \
+        bash -c "[ $rc -eq 0 ] && ! grep -q 'Download failed' '$t/out'"
+
+    # The cached copy's URL is renamed into place (a hard link keeps the old content).
+    ln "$t/fw/config/huge_blocklists/cache/list_a.url" "$t/url.before"
+    sed -i "s|/a.txt|/a.txt?v=2|" "$t/fw/config/blocklists.env"
+    iscript; rc=$?
+    check "cache: the URL marker is replaced atomically, never truncated in place" \
+        bash -c "[ $rc -eq 0 ] && grep -q 'a.txt\$' '$t/url.before' && grep -q 'v=2' '$t/fw/config/huge_blocklists/cache/list_a.url'"
+    sed -i "s|/a.txt?v=2|/a.txt|" "$t/fw/config/blocklists.env"
+
+    # An allowed parent covers nothing: subdomains that a list names stay blocked.
+    printf 'shop.example\nevil.shop.example\n' >> "$t/www/a.txt"
+    printf 'server:\n    local-zone: "shop.example." transparent\n' > "$t/fw/config/unbound_local/00-allow.conf"
+    iscript; rc=$?
+    check "allow: a listed subdomain of an allowed domain stays blocked" \
+        bash -c "[ $rc -eq 0 ] && grep -q '\"evil.shop.example.\"' '$t/fw/config/unbound_local/a_list.conf' && ! grep -q '\"shop.example.\"' '$t/fw/config/unbound_local/a_list.conf'"
+
+    # An output name that is already the user's own file: refused, by --validate too.
+    cp "$t/fw/config/blocklists.env" "$t/good.env"
+    echo "typo|http://127.0.0.1:$port/a.txt|00-allow.conf" >> "$t/fw/config/blocklists.env"
+    iscript --validate; rc=$?
+    check "validate: an output file that holds the user's own settings is refused" \
+        bash -c "[ $rc -eq 2 ] && grep -q '00-allow.conf already exists' '$t/out'"
+    iscript; rc=$?
+    check "update: the user's own file is not overwritten (exit 2)" \
+        bash -c "[ $rc -eq 2 ] && grep -q transparent '$t/fw/config/unbound_local/00-allow.conf'"
+    cp "$t/good.env" "$t/fw/config/blocklists.env"
+
+    # blocklists.env gone, or a typo in --env: not a first run. The template was written
+    # and every other installed list removed, with exit 0.
+    iscript --env "$t/fw/config/blocklist.env"; rc=$?
+    check "missing env: a typo in --env stops the run, lists and cache stay" \
+        bash -c "[ $rc -eq 1 ] && [ ! -e '$t/fw/config/blocklist.env' ] && [ -s '$t/fw/config/unbound_local/b_list.conf' ] && [ -s '$t/fw/config/huge_blocklists/cache/list_b.domains' ]"
+    mv "$t/fw/config/blocklists.env" "$t/fw/config/blocklists.env.bak.1797000000"
+    iscript; rc=$?
+    check "missing env: a lost blocklists.env stops the run and names its backup" \
+        bash -c "[ $rc -eq 1 ] && [ ! -e '$t/fw/config/blocklists.env' ] && [ -s '$t/fw/config/unbound_local/b_list.conf' ] && grep -q 'bak.1797000000' '$t/out'"
+    cp "$t/good.env" "$t/fw/config/blocklists.env"
+
+    # Cron knows neither --env nor ENV_FILE: the entry has to carry the file.
+    # shellcheck disable=SC2016  # the stub expands $1 itself
+    printf '#!/bin/bash\n[[ "$1" == -u ]] && shift 2\n[[ "$1" == - ]] && { cat > /dev/null; exit 0; }\necho "no crontab" >&2; exit 1\n' > "$t/bin/crontab"
+    chmod +x "$t/bin/crontab"
+    iscript --install-cron; rc=$?
+    check "install-cron: the default blocklists.env is not spelled out" \
+        bash -c "[ $rc -eq 0 ] && grep -q -- '--quiet # firewalla-huge-blocklists\$' '$t/fw/config/user_crontab'"
+    iscript --install-cron --env "$t/good.env"; rc=$?
+    check "install-cron: another --env file is kept in the entry" \
+        bash -c "[ $rc -eq 0 ] && grep -q -- '--quiet --env $t/good.env # ' '$t/fw/config/user_crontab' && [ \"\$(wc -l < '$t/fw/config/user_crontab')\" -eq 1 ]"
+    iscript --install-cron --env "$t/nope.env"; rc=$?
+    check "install-cron: a missing --env file is refused, the old entry stays" \
+        bash -c "[ $rc -eq 1 ] && grep -q good.env '$t/fw/config/user_crontab'"
 
     if (( FAIL > 0 )); then
         echo "--- last output ---"
