@@ -1060,13 +1060,14 @@ ev=[json.loads(l) for l in open(sys.argv[1])]
 items=sorted(e["file"] for e in ev if e["phase"]=="plan" and e.get("state")=="item" and e["action"]=="add")
 assert items==["a_list.conf","b_list.conf"], items' "$t/events"
 
-    # Without the flags a run prints what it always did (modulo time stamps).
+    # Without the flags a run prints what it always did (modulo time stamps and free space).
+    local norm='s/^\[[^]]*\] //; s/[0-9]*MB available/NMB available/'
     iscript --force; rc=$?
     check "standalone: a run without --progress prints no ##PROGRESS lines" \
         bash -c "[ $rc -eq 0 ] && ! grep -q '##PROGRESS' '$t/out'"
-    sed 's/^\[[^]]*\] //' "$t/out" > "$t/plain.norm"
+    sed "$norm" "$t/out" > "$t/plain.norm"
     iscript --force --progress
-    grep -v '^##PROGRESS ' "$t/out" | sed 's/^\[[^]]*\] //' > "$t/withflag.norm"
+    grep -v '^##PROGRESS ' "$t/out" | sed "$norm" > "$t/withflag.norm"
     check "standalone: --progress only adds lines, the normal output is unchanged" \
         diff -u "$t/plain.norm" "$t/withflag.norm"
 
