@@ -58,7 +58,7 @@ Large lists (~400k+ domains) consume significant RAM. Match your list choice to 
 | **Mid** | Gold, Gold SE, Orange, Purple | 32m / 64m | Up to 100k domains |
 | **High** | Gold Plus, Gold Pro | 128m / 256m | 400k+ domains (Big/Ultimate) |
 
-Overlapping lists are de-duplicated: a domain is written only once, and a subdomain is dropped when its parent domain is already blocked (a `local-zone` blocks all subdomains). In testing, HaGeZi PRO + TIF medium + DoH + StevenBlack (678k domains) became 565k zones, and Unbound used about 250 MB RSS. The update also briefly starts a second, test Unbound with the same lists, so leave headroom for about twice that during an update.
+Overlapping lists are de-duplicated: a domain is written only once, and a subdomain is dropped when its parent domain is already blocked (a `local-zone` blocks all subdomains). In testing, HaGeZi PRO + TIF medium + DoH + StevenBlack (678k domains) became 565k zones, and Unbound used about 250 MB RSS. The update also briefly starts a second, test Unbound with the same lists, so leave headroom for about twice that during an update. If memory does run out then, the kernel stops the test (or the de-duplication) rather than the Unbound that serves your network; the update ends with an error and the current lists stay.
 
 * * *
 
