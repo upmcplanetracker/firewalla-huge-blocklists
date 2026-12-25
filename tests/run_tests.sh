@@ -468,8 +468,8 @@ start_script() {
 test_unbound_pids() {
     local p
     for p in /proc/[0-9]*; do
-        tr '\0' ' ' 2>/dev/null < "$p/cmdline" | grep -q "$E2E/fw/tmp/unbound_update.*/conftest/unbound.conf" \
-            && echo "${p#/proc/}"
+        grep -q "$E2E/fw/tmp/unbound_update.*/conftest/unbound.conf" \
+            < <(tr '\0' ' ' 2>/dev/null < "$p/cmdline") && echo "${p#/proc/}"
     done
     return 0
 }
@@ -742,6 +742,26 @@ EOF
         [ "$(find "$E2E/fw/tmp" -maxdepth 1 -name 'unbound_update.*' | wc -l)" -eq 0 ]
     check "after SIGKILL in test: partial temp file removed" [ ! -e "$LOCAL/a_list.conf.tmp.4242" ]
     check "after SIGKILL in test: update applied" [ "$(lookup killed2.example)" == "0.0.0.0" ]
+
+    # --- 9c2. memory runs out during the config test --------------------------
+    # The kernel must pick the test, not the live Unbound (DNS for the whole network).
+    echo "oom.example" >> "$E2E/www/a.txt"
+    cp "$LOCAL/a_list.conf" "$E2E/a_before"
+    pid1=$(live_pid)
+    touch "$E2E/slow_dig"
+    start_script
+    wait_for_test_unbound
+    local test_pid
+    test_pid=$(test_unbound_pids)
+    check "out of memory: the test Unbound is stopped first" \
+        bash -c "[ \"\$(cat /proc/$test_pid/oom_score_adj)\" -eq 1000 ] && [ \"\$(cat /proc/$SCRIPT_PID/oom_score_adj)\" -lt 1000 ]"
+    kill -9 "$test_pid"   # what the kernel does
+    wait "$SCRIPT_PID"; RC=$?
+    rm -f "$E2E/slow_dig"
+    check "out of memory: exit 1, and the log says why" \
+        bash -c "[ $RC -eq 1 ] && grep -q 'memory ran out' '$E2E/last_run.out'"
+    check "out of memory: files and live Unbound untouched" \
+        bash -c "cmp -s '$E2E/a_before' '$LOCAL/a_list.conf' && [ '$(live_pid)' == '$pid1' ]"
 
     # --- 9d. SIGHUP (SSH session dropped) does not abort the update ---------
     echo "hup.example" >> "$E2E/www/a.txt"
