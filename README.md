@@ -55,9 +55,9 @@ Everything else is in **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**:
 ## Related Firewalla repos
 
 - [firewalla-unbound-blocktop: dashboard of what Unbound blocks, per list](https://github.com/upmcplanetracker/firewalla-unbound-blocktop)
-- [Build and use a newer version of Unbound than stock](https://github.com/upmcplanetracker/firewalla-update-unbound)
 - [Configuring Unbound on Firewalla to use DNS-over-TLS](https://github.com/upmcplanetracker/firewalla-unbound-DoT-config)
-- [Replacing FW Timekeeper with NTS via ntpd-rs](https://github.com/upmcplanetracker/ntpd-rs-nts-for-firewalla)
+- [Replacing FW Timekeeper with NTS via ntpd-rs](https://github.com/upmcplanetracker/ntpd-rs-nts-for-firewalla) and its [dashboard](https://github.com/upmcplanetracker/firewalla-nts-top)
+- [Modern-only SSH crypto on Firewalla](https://github.com/upmcplanetracker/firewalla-ssh-hardening)
 
 ## Hobby project
 
