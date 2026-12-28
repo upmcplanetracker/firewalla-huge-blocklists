@@ -215,6 +215,8 @@ This writes the entry to `user_crontab`, activates it immediately in `pi`'s cron
 
     sudo /home/pi/update_dns.sh --remove-cron
 
+The nightly run is silent. To hear about it when it fails, set up [alerts](#alerts-for-the-scheduled-run).
+
 Daily is a good default: HaGeZi updates several times a day and OISD daily. When nothing changed, a run downloads and compares but does not restart Unbound.
 
 * * *
@@ -250,6 +252,7 @@ The `update_dns.sh` script includes several safety and convenience features:
 
 *   **`--status`** – when each list last updated successfully, its size, the last result, whether a schedule exists, and Unbound's memory use
 *   **Stale warnings** – the log warns when a list has not updated for `STALE_DAYS` (8) days
+*   **Alerts** – a message to your phone (ntfy) or a webhook when the scheduled run fails; off by default, see [Alerts](#alerts-for-the-scheduled-run)
 *   **Exit status** – `0` success, `2` finished but some lists failed (previous versions kept) or `blocklists.env` has invalid lines, `1` error (nothing changed or rolled back)
 *   **Errors are always logged** – even an unexpected failure (for example a full disk) writes the failing line and command to the log before the script stops
 *   **Detailed logging** to `/var/log/unbound_update.log` (rotated weekly, 4 kept); the whole run is logged even if the terminal or SSH session that started it goes away
@@ -266,11 +269,13 @@ The `update_dns.sh` script includes several safety and convenience features:
 | `--env FILE` | Use another `.env` file |
 | `--status` | Show list ages, schedule and Unbound status |
 | `--install-cron ["M H D M W"]` / `--remove-cron` | Manage the persistent schedule |
+| `--uninstall` | Remove the lists, the schedule and the script's own files, see [Uninstall](#uninstall). `--yes` skips the question, `--dry-run` only shows what would go |
+| `--test-notify` | Send a test [alert](#alerts-for-the-scheduled-run); no root needed |
 | `--only NAME[,NAME]` | Re-download only these lists; the others keep their last-good copy (see [below](#machine-readable-interface)) |
 | `--progress` | Also print one `##PROGRESS {json}` line per step of a run |
 | `--status --json`, `--list-env`, `--validate`, `--check-url URL` | JSON output for other tools; no root needed, nothing is changed |
 
-Advanced settings are environment variables, e.g. `sudo MAX_SHRINK_PERCENT=80 /home/pi/update_dns.sh`: `MIN_ENTRIES`, `MAX_LIST_MB`, `MAX_SHRINK_PERCENT`, `DEDUPE`, `ALLOW_TLD`, `BLOCK_ACTION` (`always_null`, `always_nxdomain`, `always_refuse`; keep `always_null` if you use the monitoring commands), `CONFIG_TEST`, `CONFIG_TEST_PORT`, `CONFIG_TEST_TIMEOUT`, `VERIFY_TIMEOUT`, `STALE_DAYS`, `MAX_RETRIES`, `RETRY_DELAY`, `CHECK_MAX_MB`, `CHECK_MAX_TIME`. Number settings must be whole numbers in a sensible range (`MAX_SHRINK_PERCENT` 0-100, timeouts 1-3600 s, ports 1-65535; `RETRY_DELAY` may be a fraction such as `0.5`); `2m`, `1.5` or a word stops the script before it changes anything, with the setting named. On/off settings (`DEDUPE`, `ALLOW_TLD`, `CONFIG_TEST`, `DRY_RUN`, `QUIET`, `FORCE`) accept `on`/`off`, `true`/`false`, `yes`/`no`, `y`/`n`, `1`/`0` or `enable`/`disable`, in any case; anything else stops the script before it changes anything. Downloaded lists are cached in `/home/pi/.firewalla/config/huge_blocklists/` together with the state file, the backup of the last install, and three small markers: `install.pending` (an install is in progress or was interrupted), `restart.pending` (Unbound still has to be restarted on restored files) and `rolled_back.sum` (the last update was rolled back).
+Advanced settings are environment variables, e.g. `sudo MAX_SHRINK_PERCENT=80 /home/pi/update_dns.sh`: `MIN_ENTRIES`, `MAX_LIST_MB`, `MAX_SHRINK_PERCENT`, `DEDUPE`, `ALLOW_TLD`, `BLOCK_ACTION` (`always_null`, `always_nxdomain`, `always_refuse`; keep `always_null` if you use the monitoring commands), `CONFIG_TEST`, `CONFIG_TEST_PORT`, `CONFIG_TEST_TIMEOUT`, `VERIFY_TIMEOUT`, `STALE_DAYS`, `MAX_RETRIES`, `RETRY_DELAY`, `CHECK_MAX_MB`, `CHECK_MAX_TIME`. Number settings must be whole numbers in a sensible range (`MAX_SHRINK_PERCENT` 0-100, timeouts 1-3600 s, ports 1-65535; `RETRY_DELAY` may be a fraction such as `0.5`); `2m`, `1.5` or a word stops the script before it changes anything, with the setting named. On/off settings (`DEDUPE`, `ALLOW_TLD`, `CONFIG_TEST`, `DRY_RUN`, `QUIET`, `FORCE`) accept `on`/`off`, `true`/`false`, `yes`/`no`, `y`/`n`, `1`/`0` or `enable`/`disable`, in any case; anything else stops the script before it changes anything. Downloaded lists are cached in `/home/pi/.firewalla/config/huge_blocklists/` together with the state file, the backup of the last install, and three small markers: `install.pending` (an install is in progress or was interrupted), `restart.pending` (Unbound still has to be restarted on restored files) and `rolled_back.sum` (the last update was rolled back). With [alerts](#alerts-for-the-scheduled-run) on, `notify_sent` holds the ones that are still open.
 
 * * *
 
@@ -427,7 +432,7 @@ If you know which list is causing the problem:
 
 ### Option 5: Start Fresh
 
-If nothing works:
+As long as Unbound still runs, `sudo /home/pi/update_dns.sh --uninstall` does this for you (see [Uninstall](#uninstall)); then run the script again. If nothing works:
 
     # 1. Disable all blocklists in .env
     sudo nano /home/pi/.firewalla/config/blocklists.env
@@ -635,6 +640,37 @@ The script logs all activity to `/var/log/unbound_update.log`:
     # See which lists were updated or failed
     grep -E "✓ .*domains|✗" /var/log/unbound_update.log
 
+### Alerts for the scheduled run
+
+Without them you only notice a failing nightly run when you look at `--status`. Create `/home/pi/.firewalla/config/blocklists-notify.conf`:
+
+    NOTIFY_URL=https://ntfy.sh/your-topic
+
+Then protect it and send a test message:
+
+    chmod 600 /home/pi/.firewalla/config/blocklists-notify.conf
+    /home/pi/update_dns.sh --test-notify
+
+| Setting | Default | Meaning |
+| :--- | :--- | :--- |
+| `NOTIFY_URL` | none (alerts off) | An [ntfy](https://ntfy.sh/) topic or a webhook. An ntfy topic works like a password: choose one nobody can guess |
+| `NOTIFY_KIND` | `ntfy` | `ntfy`, or `webhook` for a JSON POST with `key`, `title`, `message`, `state` (`firing` or `resolved`) and `source` |
+| `NOTIFY_TOKEN` | none | Sent as `Authorization: Bearer ...`, if your server needs one |
+| `NOTIFY_COOLDOWN_HOURS` | `20` | A problem that lasts is sent again after this many hours (1-720), so a daily run repeats it once a day |
+
+| Alert (`key`) | When |
+| :--- | :--- |
+| `lists_update` | The run failed, did not pass the config test or was rolled back. The message gives the reason, and says so if Unbound has not come back |
+| `lists_env` | `blocklists.env` has invalid lines |
+| `lists_stale` | A list has had no successful download for `STALE_DAYS` (8) days, or never had one. A single failed download is no alert |
+
+- Only the scheduled run (`--quiet`) sends alerts. When you start the script yourself you see the result.
+- When a problem is over, the next scheduled run sends one "resolved" message.
+- The file is read line by line and never executed. A wrong value turns the alerts off with a warning in the log and in `--status`; it never stops an update.
+- `--status` and the log show only the server, not the topic or the token. Redirects are not followed; use the final address.
+- If DNS on the Firewalla itself is down, a message to a server on the internet can't leave. It is tried again by the next scheduled run.
+- blocktop with `LIST_MANAGE=on` sends the same alerts. Use one of the two, or set `NOTIFY_LISTS=off` in blocktop.
+
 ### Monitor Memory Usage
 
 If you're using large lists, monitor your Firewalla's memory:
@@ -742,6 +778,23 @@ If you need to update the script to a newer version:
 
     # Make sure the schedule uses the persistent user_crontab
     sudo /home/pi/update_dns.sh --install-cron
+
+* * *
+
+## Uninstall
+
+    # See what would go
+    sudo /home/pi/update_dns.sh --uninstall --dry-run
+
+    # Do it (asks first)
+    sudo /home/pi/update_dns.sh --uninstall
+
+It removes the schedule, every list this script installed, its cache, backup and state, and the log rotation. The lists go the same way they came: tested with a temporary Unbound, then removed and checked, and put back if Unbound does not come back healthy.
+
+- The schedule goes first, so a nightly run can't bring the lists back if something stops the uninstall. If it stops, run `--uninstall` again.
+- **These stay**, and the script lists them: `blocklists.env` and its backups, `blocklists-notify.conf`, the log, `update_dns.sh` itself, and every file in `unbound_local/` that this script did not write (such as your DoT settings and blocktop's allow file).
+- In a script or without a terminal, add `--yes`.
+- With blocktop, set `LIST_MANAGE=off` too, or its Lists screen can install them again.
 
 * * *
 
