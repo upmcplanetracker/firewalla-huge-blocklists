@@ -50,7 +50,8 @@ Everything else is in **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**:
 - [Testing](docs/CONFIGURATION.md#testing--verification), [troubleshooting](docs/CONFIGURATION.md#troubleshooting), [monitoring](docs/CONFIGURATION.md#monitoring) and [working with blocktop](docs/CONFIGURATION.md#working-with-firewalla-unbound-blocktop)
 - [Rescue your Firewalla](docs/CONFIGURATION.md#rescue-your-firewalla)
 - [Adding lists, popular URLs and whitelisting](docs/CONFIGURATION.md#customization)
-- [Updating the script](docs/CONFIGURATION.md#updating-the-script) and [contributing](docs/CONFIGURATION.md#contributing)
+- [Alerts when the nightly update fails](docs/CONFIGURATION.md#alerts-for-the-scheduled-run)
+- [Updating](docs/CONFIGURATION.md#updating-the-script) and [uninstalling](docs/CONFIGURATION.md#uninstall) the script, and [contributing](docs/CONFIGURATION.md#contributing)
 
 ## Related Firewalla repos
 

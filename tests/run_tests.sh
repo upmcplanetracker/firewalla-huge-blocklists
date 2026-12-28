@@ -320,7 +320,7 @@ e2e_cleanup() {
 setup_tree() {
     E2E=$(mktemp -d)
     mkdir -p "$E2E/fw/config/unbound_local" "$E2E/fw/run/unbound" "$E2E/fw/tmp" \
-             "$E2E/bin" "$E2E/www" "$E2E/cron"
+             "$E2E/bin" "$E2E/www" "$E2E/cron" "$E2E/logrotate"
 
     cp /usr/share/dns/root.hints "$E2E/fw/run/unbound/root.hints"
     cp /usr/share/dns/root.key "$E2E/fw/run/unbound/root.key"
@@ -464,11 +464,40 @@ run_script() {
 start_script() {
     env PATH="$E2E/bin:$PATH" NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost" \
         FW_HOME="$E2E/fw" UNBOUND_BIN=/usr/sbin/unbound \
-        LOG_FILE="$E2E/update.log" LOCK_FILE="$E2E/update.lock" \
+        LOG_FILE="$E2E/update.log" LOCK_FILE="$E2E/update.lock" LOGROTATE_CONF="$E2E/logrotate/unbound_update" \
         FILE_OWNER="$(id -u):$(id -g)" RETRY_DELAY=0 MAX_RETRIES=1 \
         VERIFY_TIMEOUT=30 CONFIG_TEST_TIMEOUT=30 \
         bash "$SCRIPT" "$@" > "$E2E/last_run.out" 2>&1 &
     SCRIPT_PID=$!
+}
+
+# start_on_terminal ANSWER ARGS... - run_script on a pseudo-terminal that answers the first
+# question with ANSWER; sets RC.
+start_on_terminal() {
+    local answer="$1"; shift
+    env PATH="$E2E/bin:$PATH" FW_HOME="$E2E/fw" UNBOUND_BIN=/usr/sbin/unbound LOG_FILE="$E2E/update.log" \
+        LOCK_FILE="$E2E/update.lock" LOGROTATE_CONF="$E2E/logrotate/unbound_update" FILE_OWNER="$(id -u):$(id -g)" \
+        VERIFY_TIMEOUT=30 CONFIG_TEST_TIMEOUT=30 python3 -I -c '
+import os, pty, sys
+answer = sys.argv[1].encode() + b"\n"
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", *sys.argv[2:]])
+seen = b""
+while True:
+    try:
+        data = os.read(fd, 4096)
+    except OSError:
+        break
+    if not data:
+        break
+    if b"[y/N]" not in seen and b"[y/N]" in seen + data:
+        os.write(fd, answer)
+    seen += data
+sys.stdout.buffer.write(seen)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+' "$answer" "$SCRIPT" "$@" > "$E2E/last_run.out" 2>&1
+    RC=$?
 }
 
 # test_unbound_pids - test Unbounds started by update_dns.sh in the tree.
@@ -634,6 +663,10 @@ EOF
     check "dry run: Unbound not restarted" [ "$(live_pid)" == "$pid1" ]
 
     # --- 9. restart failure -> rollback -------------------------------------
+    check "problem text: rolled back, and Unbound still down" bash -c "source '$SCRIPT'
+        STATE_DIR='$E2E'; RESTART_FILE='$E2E/r'; touch '$E2E/r'; RUN_OUTCOME=rolled_back
+        update_problem 1 | grep -q 'previous ones were restored.*DNS may be down'"
+    rm -f "$E2E/r"
     echo 1 > "$E2E/fail_restarts"
     run_script
     check "failed restart: exit 1" [ "$RC" -eq 1 ]
@@ -885,6 +918,80 @@ EOF
     run_script
     check "switched on again: installed again" bash -c "[ $RC -eq 0 ] && [ '$(lookup ads7.example)' == 0.0.0.0 ]"
 
+    # --- 16. uninstall ------------------------------------------------------
+    local state="$E2E/fw/config/huge_blocklists" cron="$E2E/fw/config/user_crontab"
+    printf 'server:\n    local-zone: "mine.example." always_null\n' > "$LOCAL/00-mine.conf"
+    echo '5 5 * * * /home/pi/other.sh' > "$cron"
+    cp "$cron" "$E2E/cron/pi"
+    run_script --install-cron
+    echo keep > "$state/legacy/unbound_custom.conf.backup.1"
+    pid1=$(live_pid)
+    installed() { [[ -f "$LOCAL/a_list.conf" && -f "$LOCAL/zz_list.conf" ]]; }
+    scheduled() { grep -q update_dns.sh "$cron" && grep -q update_dns.sh "$E2E/cron/pi"; }
+    unscheduled() { ! grep -q update_dns.sh "$cron" && ! grep -q update_dns.sh "$E2E/cron/pi" && grep -q other.sh "$cron" && grep -q other.sh "$E2E/cron/pi"; }
+
+    run_script --uninstall --dry-run
+    check "uninstall, dry run: names the lists and changes nothing" \
+        bash -c "[ $RC -eq 0 ] && grep -q 'zz_list.conf' '$E2E/last_run.out' && [ '$(live_pid)' == '$pid1' ]"
+    check "uninstall, dry run: lists and schedule are still there" eval 'installed && scheduled'
+    run_script --uninstall < /dev/null
+    check "uninstall without a terminal needs --yes" bash -c "[ $RC -eq 1 ] && grep -q -- '--yes' '$E2E/last_run.out'"
+    check "and nothing was changed" eval 'installed && scheduled'
+    run_script --yes
+    check "--yes without --uninstall is refused" eval "[ $RC -eq 1 ] && installed"
+
+    touch "$E2E/cron/FAIL_READ"
+    run_script --uninstall --yes
+    rm -f "$E2E/cron/FAIL_READ"
+    check "uninstall: a schedule that may still run stops it, lists stay" eval "[ $RC -eq 1 ] && installed"
+    run_script --install-cron
+
+    # Unbound does not come back without the lists: put back, but the schedule stays gone.
+    echo 1 > "$E2E/fail_restarts"
+    run_script --uninstall --yes
+    rm -f "$E2E/fail_restarts"
+    check "uninstall, restart fails: the lists are put back" eval "[ $RC -eq 1 ] && installed && unscheduled"
+    check "uninstall, restart fails: still blocking" [ "$(lookup ads7.example)" == "0.0.0.0" ]
+    check "uninstall, restart fails: says that only the schedule is gone" grep -q 'Only the schedule is gone' "$E2E/last_run.out"
+
+    # Killed in the middle: the next --uninstall finishes the job.
+    touch "$E2E/kill_on_sync"
+    run_script --uninstall --yes
+    check "uninstall killed half-way: marked as interrupted" [ -f "$state/install.pending" ]
+
+    # A v2 include: of a list that is about to go would stop Unbound from starting.
+    echo "include: $LOCAL/a_list.conf" >> "$LOCAL/unbound_custom.conf"
+    echo 'lists_update|1797000000' > "$state/notify_sent"
+    run_script --uninstall --yes
+    check "uninstall: success" [ "$RC" -eq 0 ]
+    check "uninstall: lists gone, your own files stay" \
+        bash -c "[ ! -e '$LOCAL/a_list.conf' ] && [ ! -e '$LOCAL/zz_list.conf' ] && [ -f '$LOCAL/unbound_custom.conf' ] && [ -f '$LOCAL/00-mine.conf' ]"
+    check "uninstall: include: of a removed list is gone too" bash -c "! grep -q 'include:' '$LOCAL/unbound_custom.conf' && grep -q 'forward-zone' '$LOCAL/unbound_custom.conf'"
+    check "uninstall: Unbound runs without the lists, with your own zones" \
+        bash -c "[ '$(lookup ads7.example)' != 0.0.0.0 ] && [ '$(lookup mine.example)' == 0.0.0.0 ]"
+    check "uninstall: only this script's schedule is gone" unscheduled
+    check "uninstall: of the state only the user's old backups stay" [ "$(cd "$state" && find . -type f | sort | tr '\n' ' ')" == "$(cd "$state" && find ./legacy -type f | sort | tr '\n' ' ')" ]
+    check "uninstall: log rotation gone, blocklists.env stays" bash -c "[ ! -e '$E2E/logrotate/unbound_update' ] && [ -s '$env' ]"
+    check "uninstall: says what stays" grep -q "$env" "$E2E/last_run.out"
+    rm -rf "$state"
+    pid1=$(live_pid)
+    run_script --uninstall --yes
+    check "uninstall twice: nothing to do, Unbound not restarted, no folder left" \
+        bash -c "[ $RC -eq 0 ] && [ '$(live_pid)' == '$pid1' ] && [ ! -e '$state' ]"
+    run_script
+    check "installed again after an uninstall" bash -c "[ $RC -eq 0 ] && [ '$(lookup ads7.example)' == 0.0.0.0 ]"
+
+    # The question itself, on a real terminal.
+    local answer
+    for answer in n y; do
+        start_on_terminal "$answer" --uninstall
+        if [[ "$answer" == n ]]; then
+            check "uninstall, answer n: nothing changed" eval "[ $RC -eq 0 ] && installed"
+        else
+            check "uninstall, answer y: removed" eval "[ $RC -eq 0 ] && ! installed"
+        fi
+    done
+
     if (( FAIL > 0 )); then
         echo "--- last run output ---"
         cat "$E2E/last_run.out"
@@ -934,7 +1041,7 @@ interface_tests() {
     # including the ones fixed here.
     iscript() {
         timeout "${ITIMEOUT:-900}" env PATH="$t/bin:$PATH" NO_PROXY="127.0.0.1" no_proxy="127.0.0.1" FW_HOME="$t/fw" \
-            UNBOUND_BIN=/nonexistent LOG_FILE="$t/update.log" LOCK_FILE="$t/update.lock" \
+            UNBOUND_BIN=/nonexistent LOG_FILE="$t/update.log" LOCK_FILE="$t/update.lock" LOGROTATE_CONF="$t/logrotate/unbound_update" \
             FILE_OWNER="$(id -u):$(id -g)" RETRY_DELAY=0 MAX_RETRIES=1 ${IENV:+"$IENV"} \
             bash "$SCRIPT" "$@" > "$t/out" 2> "$t/err"
     }
@@ -1252,12 +1359,165 @@ assert items==["a_list.conf","b_list.conf"], items' "$t/events"
     check "install-cron: a missing --env file is refused, the old entry stays" \
         bash -c "[ $rc -eq 1 ] && grep -q good.env '$t/fw/config/user_crontab'"
 
+    alert_tests
+
     if (( FAIL > 0 )); then
         echo "--- last output ---"
         cat "$t/out" "$t/err" 2> /dev/null
+        tail -n 20 "$t/update.log" 2> /dev/null
     fi
     kill "$http_pid" 2> /dev/null
     rm -rf "$t"
+}
+
+# alert_tests - part of interface_tests (uses its $t, $port and iscript): scheduled runs
+# against a local server that stores every message it gets.
+alert_tests() {
+    local conf="$t/fw/config/blocklists-notify.conf" hport=18082 hook_pid got="$t/hook.jsonl" rc
+    local state="$t/fw/config/huge_blocklists" url="http://127.0.0.1:18082/secret-topic"
+    echo "# Alerts"
+    cat > "$t/hook.py" << 'PYEOF'
+import http.server, json, pathlib, sys
+base = pathlib.Path(sys.argv[2])
+class Hook(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+        with open(base / "hook.jsonl", "a") as f:
+            f.write(json.dumps({"path": self.path, "headers": dict(self.headers), "body": body}) + "\n")
+        status = base / "hook_status"
+        code = int(status.read_text()) if status.exists() else 200
+        self.send_response(code)
+        if code in (301, 302):
+            self.send_header("Location", "/moved")
+        self.end_headers()
+    do_GET = do_POST
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Hook).serve_forever()
+PYEOF
+    python3 -I "$t/hook.py" "$hport" "$t" & hook_pid=$!
+    for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$hport/" && break; sleep 0.1; done
+    : > "$got"
+    # messages - what was received since the last call: "TITLE/PRIORITY ..."
+    messages() {
+        python3 -I -c 'import json,sys; print("; ".join("%s/%s" % (d["headers"].get("Title"), d["headers"].get("Priority")) for d in map(json.loads, open(sys.argv[1]))))' "$got"
+        cp "$got" "$t/hook.last"; : > "$got"
+    }
+    last_body() { python3 -I -c 'import json,sys; print(json.loads(open(sys.argv[1]).read().splitlines()[-1])["body"])' "$t/hook.last"; }
+    local ok_env="$t/good.env" env="$t/fw/config/blocklists.env"
+    cp "$ok_env" "$env"
+
+    iscript --test-notify; rc=$?
+    check "alerts: --test-notify without settings says where they go" bash -c "[ $rc -eq 1 ] && grep -q 'NOTIFY_URL in $conf' '$t/out'"
+    iscript --status
+    check "alerts: --status shows that they are off" grep -q '^Alerts:     off$' "$t/out"
+    printf '# my alerts\r\nNOTIFY_URL = "%s"\r\nNOTIFY_TOKEN=tk_abc123\r\n' "$url" > "$conf"
+    chmod 644 "$conf"
+    iscript --test-notify; rc=$?
+    check "alerts: test message arrives (spaces, quotes and CRLF in the file)" \
+        [ "$rc:$(messages)" == "0:Firewalla: test from update_dns.sh/default" ]
+    check "alerts: the token goes along" grep -q '"Authorization": "Bearer tk_abc123"' "$t/hook.last"
+    check "alerts: a settings file everyone can read is pointed out" grep -q "chmod 600 $conf" "$t/out"
+    chmod 600 "$conf"
+    iscript --status
+    check "alerts: --status shows the server, not the topic or token" \
+        bash -c "grep -q '^Alerts:     ntfy to http://127.0.0.1:$hport, repeated after 20 h$' '$t/out' && ! grep -qE 'secret|tk_abc' '$t/out'"
+
+    # Everything secret stays off the command line and out of the log.
+    cat > "$t/bin/curl" << EOF
+#!/bin/bash
+printf '%s\\n' "\$*" >> "$t/curl_args"
+[[ -f "$t/slow_curl" ]] && sleep 5
+exec $(command -v curl) "\$@"
+EOF
+    chmod +x "$t/bin/curl"
+
+    iscript --quiet; rc=$?
+    check "alerts: a good scheduled run sends nothing" bash -c "[ $rc -eq 0 ] && [ ! -s '$got' ]"
+
+    echo 'no pipes at all' >> "$env"
+    iscript; rc=$?
+    check "alerts: a run by hand sends nothing" bash -c "[ $rc -eq 2 ] && [ ! -s '$got' ]"
+    iscript --quiet --dry-run
+    iscript --quiet --progress
+    check "alerts: neither does a dry run or one driven by another tool" [ ! -s "$got" ]
+    iscript --quiet; rc=$?
+    check "alerts: invalid lines are reported" [ "$rc:$(messages)" == "2:Firewalla: invalid lines in blocklists.env/high" ]
+    iscript --quiet
+    check "alerts: not again within the cooldown" [ -z "$(messages)" ]
+    sed -i "s/|.*/|$(( $(date +%s) - 21 * 3600 ))/" "$state/notify_sent"
+    iscript --quiet
+    check "alerts: again after the cooldown" [ "$(messages)" == "Firewalla: invalid lines in blocklists.env/high" ]
+    echo "lists_env|$(( $(date +%s) + 999999 ))" > "$state/notify_sent"
+    iscript --quiet
+    check "alerts: a time saved with a wrong clock does not silence them" [ "$(messages)" == "Firewalla: invalid lines in blocklists.env/high" ]
+
+    # The run stops before it looks at anything: not called solved.
+    mv "$env" "$t/env.away"
+    iscript --quiet; rc=$?
+    check "alerts: a run that stops is reported with its reason" [ "$rc:$(messages)" == "1:Firewalla: blocklist update failed/high" ]
+    check "alerts: the reason is in the message" bash -c "grep -q 'does not exist, but lists are installed' <<< '$(last_body)'"
+    check "alerts: what could not be checked is still open" grep -q '^lists_env|' "$state/notify_sent"
+    cp "$ok_env" "$env"
+    echo 500 > "$t/hook_status"
+    iscript --quiet; rc=$?
+    check "alerts: a server error does not change the result of the run" bash -c "[ $rc -eq 0 ] && grep -q 'Could not send an alert.*HTTP 500' '$t/update.log'"
+    check "alerts: tried three times each" [ "$(wc -l < "$got")" -eq 6 ]
+    messages > /dev/null
+    rm -f "$t/hook_status"
+    iscript --quiet
+    check "alerts: resolved is sent by the next run" \
+        [ "$(messages)" == "Firewalla: resolved: blocklist update failed/default; Firewalla: resolved: invalid lines in blocklists.env/default" ]
+    check "alerts: nothing left to remember" [ ! -e "$state/notify_sent" ]
+
+    # Stale: one failed download is none, a week of them is, and so is a list that never came.
+    sed -i "s#/b.txt#/gone.txt#" "$env"
+    iscript --quiet; rc=$?
+    check "alerts: one failed download is not worth a message" bash -c "[ $rc -eq 2 ] && [ ! -s '$got' ]"
+    sed -i -E "s/^(list_b)\|[0-9]+/\1|$(( $(date +%s) - 12 * 86400 ))/" "$state/state"
+    echo "list_c|http://127.0.0.1:$port/nope.txt|c_list.conf" >> "$env"
+    echo 'NOTIFY_KIND=webhook' >> "$conf"
+    iscript --quiet
+    messages > /dev/null
+    last_body > "$t/body.json"
+    check "alerts: stale and never downloaded lists, as webhook JSON" \
+        jcheck "$t/body.json" "d['key']=='lists_stale' and d['state']=='firing' and d['source']=='update_dns.sh' and 'list_b (12 days: ' in d['message'] and 'list_c (never downloaded: ' in d['message'] and 'list_a' not in d['message']"
+    cp "$ok_env" "$env"
+    iscript --quiet
+    messages > /dev/null
+    last_body > "$t/body.json"
+    check "alerts: resolved, as webhook JSON" jcheck "$t/body.json" "d['key']=='lists_stale' and d['state']=='resolved'"
+
+    # Another run holds the lock: not a failure.
+    ( exec 9> "$t/update.lock"; flock 9; iscript --quiet; echo $? > "$t/rc" )
+    check "alerts: another run in progress is no alert" bash -c "[ \"\$(cat '$t/rc')\" == 1 ] && [ ! -s '$got' ]"
+
+    # Stopped on purpose (Ctrl-C, a reboot): not a failure either.
+    touch "$t/slow_curl"
+    ITIMEOUT=1 iscript --quiet
+    rm -f "$t/slow_curl"
+    check "alerts: a run that was stopped with TERM is no alert" [ -z "$(messages)" ]
+
+    echo 302 > "$t/hook_status"
+    iscript --test-notify; rc=$?
+    check "alerts: a redirect is not followed" bash -c "[ $rc -eq 1 ] && [ \"\$(wc -l < '$got')\" -eq 1 ] && grep -q 'put the final address' '$t/out'"
+    rm -f "$t/hook_status"; : > "$got"
+    check "alerts: URL and token never on a command line" bash -c "[ -s '$t/curl_args' ] && ! grep -qE 'secret|tk_abc' '$t/curl_args'"
+    check "alerts: nor in the log" bash -c "! grep -qE 'secret-topic|tk_abc' '$t/update.log'"
+
+    # Settings are data. A bad one is named, never run, and never stops an update.
+    # shellcheck disable=SC2016  # the point is that nothing expands it
+    printf 'NOTIFY_URL=http://127.0.0.1:%s/$(touch %s/pwned)\n' "$hport" "$t" > "$conf"
+    iscript --quiet; rc=$?
+    check "alerts: a command in the settings is refused, not executed" \
+        bash -c "[ $rc -eq 0 ] && [ ! -e '$t/pwned' ] && grep -q 'Alerts are off: NOTIFY_URL must be' '$t/update.log'"
+    printf '%s\nNOTIFY_COOLDOWN_HOURS=soon\n' "$url" > "$conf"
+    iscript --status
+    check "alerts: a pasted URL without its name is not printed" bash -c "grep -q '^Alerts:     ⚠ ' '$t/out' && ! grep -q secret '$t/out'"
+    IENV="NOTIFY_URL=$url" iscript --test-notify
+    check "alerts: the environment wins over the file" bash -c "grep -q 'using 20' '$t/out' && [ -s '$got' ]"
+    rm -f "$conf" "$t/bin/curl"
+    kill "$hook_pid" 2> /dev/null
 }
 
 unit_tests
