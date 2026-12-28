@@ -24,7 +24,7 @@ Everything beyond the quick start. [Back to the README](../README.md).
 *   **DNS Booster:** You must keep the **DNS Booster ON** in the Firewalla app since it is required to intercept your traffic and hand it to Unbound.
 *   **Unbound:** You must be using Unbound as the DNS resolver. Please visit my [Firewalla Unbound DoT Configuration repo](https://github.com/upmcplanetracker/firewalla-unbound-DoT-config) first to learn how to set the Unbound cache size.
 *   **VLANs:** No extra setup. Each network's dnsmasq (main LAN and every VLAN) forwards to the same Unbound, and the answer goes back to the client on the network it asked from, so the lists apply to every network that uses Unbound. Check in the app that Unbound is turned on for each VLAN you want covered: a network that isn't using Unbound skips these lists. The lists are the same for every network. Per-VLAN lists aren't possible, because Unbound sees every query as coming from dnsmasq (`127.0.0.1`).
-*   **Works with the DoT config:** Both live in `unbound_local/`. Firewalla includes every file in that directory in alphabetical order and the DoT `unbound_custom.conf` ends inside a `forward-zone:` block, so every file this script generates starts with its own `server:` line. Blocks use `always_null`, which is what the DoT repo's `log-local-actions` monitoring commands look for. The script never edits your DoT settings.
+*   **Works with the DoT config:** Both live in `unbound_local/`. Firewalla includes every file in that directory in alphabetical order and a file is parsed as a continuation of the one before it, so every file this script generates starts with its own `server:` line. It loads wherever it sorts, also right after the DoT config's `forward-zone:` block. Blocks use `always_null`, which is what the DoT repo's `log-local-actions` monitoring commands look for. The script never edits your DoT settings.
 
 ### 2\. Format & Compatibility
 
@@ -153,7 +153,7 @@ An `OUTPUT_FILE` that already exists and holds your own Unbound settings (an all
     # Steven Black's Hosts File (hosts format - auto-converts)
     stevenblack|https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts|stevenblack.conf
 
-**Note:** The script automatically removes blocklist files that are no longer enabled in your `.env` file. If you comment out a list, its `.conf` file will be deleted on the next run (unless the file has invalid lines, see above).
+**Note:** The script automatically removes blocklist files that are no longer enabled in your `.env` file. If you comment out a list, its `.conf` file will be deleted on the next run (unless the file has invalid lines, see above). That includes the last one: with every installed list commented out, the next run removes them all. If the file names none of the installed lists any more (emptied, cut short, the last line deleted instead of commented out), the run stops with an error and they stay active.
 
 ### Step 4: Run the Script to Download Your Lists
 
@@ -226,6 +226,7 @@ The `update_dns.sh` script includes several safety and convenience features:
 ### Safety
 
 *   **Last-good fallback** – a list that fails to download, returns HTML, has too few entries or shrinks by more than `MAX_SHRINK_PERCENT` (50%) keeps its previous version, so protection never drops
+*   **No downgrade to http** – an `https://` list is never fetched over plain `http`, also when its server redirects there
 *   **Size limit** – a download stops at `MAX_LIST_MB` (default 256 MB, also counted after decompression), so a broken or hostile server cannot fill the Firewalla's disk. The list keeps its previous version
 *   **Strict validation** – nothing that could break Unbound's config is ever written. Single-label entries such as `com` are dropped too, because one would block a whole top-level domain (it is also what a line cut short by a truncated download looks like). Set `ALLOW_TLD=true` if you really use a TLD blocklist
 *   **URL changes** – if you point an existing list name at a new URL, the shrink check is skipped for that run, since the old size says nothing about the new list
@@ -470,7 +471,7 @@ To remove a blocklist, either:
 1.  Comment it out in the `.env` file by adding `#` at the start of the line, OR
 2.  Delete the line entirely
 
-The script will automatically delete the corresponding `.conf` file on the next run.
+The script will automatically delete the corresponding `.conf` file on the next run. To remove your **last** list, comment it out: a file that no longer names any installed list is taken for a damaged one, and nothing is removed.
 
 ### Popular Blocklist URLs
 
@@ -683,7 +684,7 @@ sudo journalctl -u unbound -f -o cat \
 
 | | This script | blocktop |
 |---|---|---|
-| Runs | On the Firewalla (root, cron) | On another Linux host (container) |
+| Runs | On the Firewalla (as root, from `pi`'s crontab) | On another Linux host (container) |
 | Job | Download, convert, de-duplicate, test and load the lists | Show what was blocked and by which list |
 | Touches `unbound_local/` | Writes the list `.conf` files | Only reads them (plus its own logging add-on, which you create once). With the optional `LIST_MANAGE=on` it also edits `blocklists.env` and runs this script; the script still writes every list file |
 | Needs the other? | No | No: without these files every block shows as "unlisted" |
@@ -694,7 +695,7 @@ How blocktop uses what this script writes:
 - The **list name** comes from the `# List:` header, which is the `LIST_NAME` in `blocklists.env`. Names you choose there are what blocktop shows (up to 64 characters; a longer name shows as the file name). `# Source:` and `# Entries:` appear in its Health view.
 - Keep `OUTPUT_FILE` names to 128 characters and don't start them with `-`: blocktop skips such files, and their blocks show as "unlisted".
 - Each block is matched to a list by its zone, and that happens when you view data, so past blocks are labelled too and labels follow your changes. Enabling a list shows it at the next pull. Disabling one keeps it as "removed" for blocktop's retention period. Renaming one starts a new name.
-- **`DEDUPE=true` (default):** each domain is in only one file, the first list in `blocklists.env` that has it. blocktop's numbers are then "what each list adds in your order". To see what a list catches on its own, move it to the top for a day. With `DEDUPE=false`, blocktop shows overlaps, and credits the file Unbound loads first, which is file-name order, not `blocklists.env` order.
+- **`DEDUPE=true` (default):** each domain is in only one file, the first list in `blocklists.env` that has it. blocktop's numbers are then "what each list adds in your order". To see what a list catches on its own, move it to the top for a day. With `DEDUPE=false`, blocktop shows overlaps, and credits the file that sorts last, because Unbound uses the last definition of a zone. That is file-name order, not `blocklists.env` order.
 - `BLOCK_ACTION` `always_null`, `always_nxdomain` and `always_refuse` all count as blocks.
 - RPZ-format lists are converted to `local-zone` files here, so blocktop attributes them like any other list. blocktop does not read RPZ zones you load into Unbound yourself (`rpz:` clauses).
 - Big lists are fine: blocktop streams the zones into its database in batches (its container has a 256 MB memory limit) and skips files over its `LIST_MAX_MB` (256 MB).

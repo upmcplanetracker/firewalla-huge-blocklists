@@ -43,6 +43,14 @@ unit_tests() {
     source "$SCRIPT"
     set +e
 
+    # What curl is called with, from a stub that prints its arguments.
+    mkdir "$tmp/bin"
+    printf '#!/bin/sh\necho "$*"\n' > "$tmp/bin/curl"; chmod +x "$tmp/bin/curl"
+    out=$(PATH="$tmp/bin:$PATH" capped_curl 1 -o x https://lists.example/a.txt)
+    check "https list: a redirect to plain http is refused" grep -q -- '--proto-redir =https .*https://lists.example/a.txt$' <<< "$out"
+    out=$(PATH="$tmp/bin:$PATH" capped_curl 1 -o x http://lists.example/a.txt)
+    check "http list: may redirect to https or http" [ "${out/proto-redir/}" == "$out" ]
+
     cat > "$tmp/mixed.txt" << 'EOF'
 # hosts
 127.0.0.1 localhost
@@ -357,8 +365,7 @@ remote-control:
 include: $E2E/fw/config/unbound_local/*
 EOF
 
-    # The DoT add-on: ends inside a forward-zone: block, so any blocklist
-    # file sorting after it without its own server: line would break Unbound.
+    # The DoT add-on, with its forward-zone: block and the server: line at the end.
     cat > "$E2E/fw/config/unbound_local/unbound_custom.conf" << 'EOF'
 server:
     tls-cert-bundle: "/etc/ssl/certs/ca-certificates.crt"
@@ -852,6 +859,31 @@ EOF
         bash -c "grep -q other.sh '$E2E/cron/pi' && ! grep -q update_dns.sh '$E2E/cron/pi'"
     check "unreadable live crontab: persistent entry still saved" grep -q update_dns.sh "$E2E/fw/config/user_crontab"
     check "user_crontab: no temp files left" [ -z "$(find "$E2E/fw/config" -maxdepth 1 -name '.user_crontab.*')" ]
+
+    # --- 15. switching off every list ---------------------------------------
+    local env="$E2E/fw/config/blocklists.env"
+    printf 'list_a|http://127.0.0.1:18080/a.txt|a_list.conf\nlist_b|http://127.0.0.1:18080/b.txt|zz_list.conf\n' > "$env"
+    run_script
+    check "all off: both lists are installed to start with" bash -c "[ $RC -eq 0 ] && [ -f '$LOCAL/a_list.conf' ] && [ -f '$LOCAL/zz_list.conf' ]"
+    cp "$env" "$E2E/env.on"
+    : > "$env"
+    run_script
+    check "emptied blocklists.env: refused, lists stay" bash -c "[ $RC -eq 1 ] && [ -f '$LOCAL/a_list.conf' ] && [ -f '$LOCAL/zz_list.conf' ]"
+    sed 's/^/# /' "$E2E/env.on" | head -n 1 > "$env"
+    run_script
+    check "cut-short blocklists.env: refused, lists stay" bash -c "[ $RC -eq 1 ] && [ -f '$LOCAL/a_list.conf' ] && [ -f '$LOCAL/zz_list.conf' ]"
+    check "and the log says how to remove them" grep -q 'put a # in front' "$E2E/last_run.out"
+    sed 's/^/# /' "$E2E/env.on" > "$env"
+    pid1=$(live_pid)
+    run_script --dry-run
+    check "all commented out, dry run: nothing removed" bash -c "[ $RC -eq 0 ] && [ -f '$LOCAL/a_list.conf' ]"
+    run_script
+    check "all commented out: the lists are removed" bash -c "[ $RC -eq 0 ] && [ ! -e '$LOCAL/a_list.conf' ] && [ ! -e '$LOCAL/zz_list.conf' ]"
+    check "all commented out: Unbound restarted without them" bash -c "[ '$(live_pid)' != '$pid1' ] && [ '$(lookup ads7.example)' != 0.0.0.0 ]"
+    check "all commented out: your own files stay" [ -f "$LOCAL/unbound_custom.conf" ]
+    cp "$E2E/env.on" "$env"
+    run_script
+    check "switched on again: installed again" bash -c "[ $RC -eq 0 ] && [ '$(lookup ads7.example)' == 0.0.0.0 ]"
 
     if (( FAIL > 0 )); then
         echo "--- last run output ---"
