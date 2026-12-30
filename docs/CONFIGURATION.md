@@ -46,7 +46,7 @@ The script can automatically detect and convert the following formats to Unbound
 | DNSMasq | `address=/example.com/0.0.0.0`, `local=/example.com/`, `server=/example.com/` | Used by some router firmwares. A line may name several domains. `server=`/`local=` with a target (`/#`, `/10.0.0.1`) is a forward or an allow and is skipped |
 | Plain Domains | `example.com` | One domain per line (HaGeZi `wildcard/*-onlydomains.txt`) |
 
-Formats are recognised line by line, so a list may even mix them. Adblock rules that are not whole-domain blocks (`||x.com/path`, `$third-party`, `@@` exceptions) RPZ `rpz-passthru` allow entries, and RPZ IP/nameserver/client triggers (`*.rpz-ip`, `*.rpz-nsip`, `*.rpz-nsdname`, `*.rpz-client-ip`, which a `local-zone` cannot express) are skipped. If a download yields too few valid domains, the list is **skipped** and its previous version stays active.
+Formats are recognised line by line, so a list may even mix them. Adblock rules that are not whole-domain blocks (`||x.com/path`, `$third-party`, `@@` exceptions), RPZ `rpz-passthru` allow entries, and RPZ IP/nameserver/client triggers (`*.rpz-ip`, `*.rpz-nsip`, `*.rpz-nsdname`, `*.rpz-client-ip`, which a `local-zone` cannot express) are skipped. If a download yields too few valid domains, the list is **skipped** and its previous version stays active.
 
 ### 4\. Hardware Tiers & Memory
 
@@ -55,7 +55,7 @@ Large lists (~400k+ domains) consume significant RAM. Match your list choice to 
 | Hardware Tier | Firewalla Models | Recommended Unbound Cache | Max Domain Recommendation |
 | :--- | :--- | :--- | :--- |
 | **Entry** | Purple SE | 16m / 32m | **Avoid Big Lists** (Use Light only/may want to stick with built in lists) |
-| **Mid** | Gold, Gold SE, Orange, Purple | 32m / 64m | Up to 100k domains |
+| **Mid** | Gold, Gold SE, Orange, Purple | 32m / 64m | Up to ~250k domains (HaGeZi PRO) |
 | **High** | Gold Plus, Gold Pro | 128m / 256m | 400k+ domains (Big/Ultimate) |
 
 Overlapping lists are de-duplicated: a domain is written only once, and a subdomain is dropped when its parent domain is already blocked (a `local-zone` blocks all subdomains). In testing, HaGeZi PRO + TIF medium + DoH + StevenBlack (678k domains) became 565k zones, and Unbound used about 250 MB RSS. The update also briefly starts a second, test Unbound with the same lists, so leave headroom for about twice that during an update. If memory does run out then, the kernel stops the test (or the de-duplication) rather than the Unbound that serves your network; the update ends with an error and the current lists stay.
@@ -263,6 +263,7 @@ The `update_dns.sh` script includes several safety and convenience features:
 
 | Option | What it does |
 | :--- | :--- |
+| `--help`, `--version` | Show the options, or the script's version |
 | `--dry-run` | Download, convert and run the config test, but change nothing |
 | `--quiet` | Log only to the log file (used by the cron job) |
 | `--force` | Re-install and restart even if nothing changed |
@@ -483,14 +484,14 @@ The script will automatically delete the corresponding `.conf` file on the next 
 | List Name | URL | Size | Recommended Hardware |
 | :--- | :--- | :--- | :--- |
 | OISD Big | `https://big.oisd.nl/unbound` | ~250k+ | High |
-| HaGeZi Multi PRO | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro-onlydomains.txt` | ~230k | Mid |
-| HaGeZi Multi ULTIMATE | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/ultimate-onlydomains.txt` | ~280k | High |
-| HaGeZi TIF (full) | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif-onlydomains.txt` | ~800k+ | High |
-| HaGeZi TIF (medium) | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.medium-onlydomains.txt` | ~360k | Mid/High |
-| HaGeZi DoH/VPN/Proxy bypass | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/doh-vpn-proxy-bypass-onlydomains.txt` | ~20k | Any |
-| Steven Black's Hosts | `https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` | ~80k | Mid/High |
+| HaGeZi Multi PRO | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro-onlydomains.txt` | ~240k | Mid |
+| HaGeZi Multi ULTIMATE | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/ultimate-onlydomains.txt` | ~310k | High |
+| HaGeZi TIF (full) | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif-onlydomains.txt` | ~870k | High |
+| HaGeZi TIF (medium) | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.medium-onlydomains.txt` | ~260k | Mid/High |
+| HaGeZi DoH/VPN/Proxy bypass | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/doh-vpn-proxy-bypass-onlydomains.txt` | ~15k | Any |
+| Steven Black's Hosts | `https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` | ~85k | Mid/High |
 
-HaGeZi publishes no Unbound format; the `wildcard/*-onlydomains.txt` files are the smallest equivalent because subdomains of listed domains are already removed.
+Sizes as of December 2026; `--check-url URL` shows the current one. HaGeZi publishes no Unbound format; the `wildcard/*-onlydomains.txt` files are the smallest equivalent because subdomains of listed domains are already removed.
 
 > **Note:** The OISD Light list is already built into Firewalla's standard protection (listed in the app as just OISD) and does not need to be added manually.
 
@@ -604,7 +605,7 @@ The download contained almost no valid domains, so the list was skipped and its 
 
 1.  Check the URL is correct
 2.  Make sure the list contains domain names (not just IP addresses)
-3.  Try a different URL from the same provider (e.g., use the Unbound format instead of Adblock)
+3.  Try a different URL from the same provider (for HaGeZi a `wildcard/...-onlydomains.txt` file)
 
 ### "Connection refused" when testing DNS
 
@@ -804,7 +805,7 @@ It removes the schedule, every list this script installed, its cache, backup and
 *   **Test thoroughly** after any change
 *   **Monitor your system** for memory usage when using large lists
 *   **Keep DNS Booster ON** – it's required for proper operation
-*   **Manual updates only** – these lists won't appear in the Firewalla app
+*   **Managed over SSH** – these lists won't appear in the Firewalla app
 *   **Check logs** if something doesn't work – `/var/log/unbound_update.log`
 *   **Your .env file is safe** – the script will never overwrite it
 *   **Firewalla auto-loads every file in `unbound_local/`** – no `include:` lines needed, and never keep backups there (Unbound would load them too)
