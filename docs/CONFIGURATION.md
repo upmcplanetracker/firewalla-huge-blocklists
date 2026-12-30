@@ -164,7 +164,7 @@ Now run the script again to download all the lists you enabled:
 The script will:
 
 1.  Read your `.env` file
-2.  Download each enabled list. A failed download, an HTML error page, or a list that shrank by more than half is rejected, and **that list's previous version stays active**
+2.  Download each enabled list that [changed since the last run](#efficiency). A failed download, an HTML error page, or a list that shrank by more than half is rejected, and **that list's previous version stays active**
 3.  Convert and validate every entry
 4.  De-duplicate across lists and drop subdomains that are already covered
 5.  Stop here if nothing changed (Unbound is not restarted, so its cache is kept)
@@ -246,6 +246,7 @@ The `update_dns.sh` script includes several safety and convenience features:
 ### Efficiency
 
 *   **No pointless restarts** – Unbound restarts (and loses its cache) only when a list actually changed. `--force` overrides this
+*   **No pointless downloads** – the script asks the server whether a list has changed (`ETag` and `Last-Modified`) and uses its cached copy if not. Servers that give neither are downloaded from every time, as before. To be safe, every list is downloaded in full once a week, and always with `--force`, for the lists named with `--only`, and after its URL, `ALLOW_TLD` or the script's version changed
 *   **De-duplication and subdomain pruning** across all lists (`DEDUPE=false` to turn off)
 
 ### Visibility
@@ -266,12 +267,13 @@ The `update_dns.sh` script includes several safety and convenience features:
 | `--help`, `--version` | Show the options, or the script's version |
 | `--dry-run` | Download, convert and run the config test, but change nothing |
 | `--quiet` | Log only to the log file (used by the cron job) |
-| `--force` | Re-install and restart even if nothing changed |
+| `--force` | Download everything, re-install and restart even if nothing changed |
 | `--env FILE` | Use another `.env` file |
 | `--status` | Show list ages, schedule and Unbound status |
 | `--install-cron ["M H D M W"]` / `--remove-cron` | Manage the persistent schedule |
 | `--uninstall` | Remove the lists, the schedule and the script's own files, see [Uninstall](#uninstall). `--yes` skips the question, `--dry-run` only shows what would go |
 | `--test-notify` | Send a test [alert](#alerts-for-the-scheduled-run); no root needed |
+| `--self-update` | Replace the script with its newest release, see [Updating the Script](#updating-the-script) |
 | `--only NAME[,NAME]` | Re-download only these lists; the others keep their last-good copy (see [below](#machine-readable-interface)) |
 | `--progress` | Also print one `##PROGRESS {json}` line per step of a run |
 | `--status --json`, `--list-env`, `--validate`, `--check-url URL` | JSON output for other tools; no root needed, nothing is changed |
@@ -302,7 +304,7 @@ With `--progress` every step of an update also prints one line starting with `##
 | `phase` | Events |
 | :--- | :--- |
 | `lock`, `recover` | `state`: `start`, `done` |
-| `fetch` | `state` `start` / `done` for the phase (`n` lists), and per list `list`, `i`, `n`, `state` (`start`, `ok`, `kept` = failed but previous version kept, `failed`, `skipped` = not selected by `--only`), `domains`, `prev`, `reason` |
+| `fetch` | `state` `start` / `done` for the phase (`n` lists), and per list `list`, `i`, `n`, `state` (`start`, `ok`, `kept` = failed but previous version kept, `failed`, `skipped` = not selected by `--only`), `domains`, `prev`, `reason`, and `unchanged` (1) when the server said the list has not changed, so it was not downloaded |
 | `build` | `start`, `done` (conversion and de-duplication) |
 | `plan` | `done` with `changes`, `removes`, `legacy`, then one `item` per file with `action` (`add`, `update`, `remove`) and `file` |
 | `test` | `start`, `done`, or `failed` (the throwaway Unbound) |
@@ -760,7 +762,11 @@ What you may notice on the Firewalla:
 
 ## Updating the Script
 
-If you need to update the script to a newer version:
+    /home/pi/update_dns.sh --self-update
+
+This replaces the script with its newest release, if there is one. The download has to match GitHub's checksum for that release, be valid bash and carry the right version. The old version stays next to it as `update_dns.sh.previous`, and a run in progress is not disturbed. `blocklists.env`, the schedule and the installed lists stay as they are. Nothing updates by itself.
+
+Versions before 3.4.0 don't have `--self-update`. Update them once by hand:
 
     cd /home/pi
     
@@ -793,7 +799,7 @@ If you need to update the script to a newer version:
 It removes the schedule, every list this script installed, its cache, backup and state, and the log rotation. The lists go the same way they came: tested with a temporary Unbound, then removed and checked, and put back if Unbound does not come back healthy.
 
 - The schedule goes first, so a nightly run can't bring the lists back if something stops the uninstall. If it stops, run `--uninstall` again.
-- **These stay**, and the script lists them: `blocklists.env` and its backups, `blocklists-notify.conf`, the log, `update_dns.sh` itself, and every file in `unbound_local/` that this script did not write (such as your DoT settings and blocktop's allow file).
+- **These stay**, and the script lists them: `blocklists.env` and its backups, `blocklists-notify.conf`, the log, `update_dns.sh` itself (and `update_dns.sh.previous`), and every file in `unbound_local/` that this script did not write (such as your DoT settings and blocktop's allow file).
 - In a script or without a terminal, add `--yes`.
 - With blocktop, set `LIST_MANAGE=off` too, or its Lists screen can install them again.
 

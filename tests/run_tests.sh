@@ -1093,6 +1093,83 @@ ENVEOF
         echo "$names|$SC_ERRORS"' _ "$SCRIPT" "$t/bad.env")
     check "validate/list-env accept exactly the lines a run accepts" [ "$run_view" == "$scan_view" ]
 
+    # --- lists the server calls unchanged ---------------------------------------
+    if [[ $EUID -eq 0 ]]; then
+        # A server with ETag and Last-Modified. $t/cond/mode: which of them it sends.
+        mkdir -p "$t/cond"
+        python3 -I -c '
+import email.utils, hashlib, http.server, os, sys
+root = sys.argv[1]
+class Lists(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = root + self.path
+        body = open(path, "rb").read()
+        mode = open(root + "/mode").read().strip()
+        etag = chr(34) + hashlib.sha1(body).hexdigest() + chr(34)
+        if mode == "odd":
+            etag = "no quotes"
+        modified = email.utils.formatdate(os.stat(path).st_mtime, usegmt=True)
+        sent = (self.headers.get("If-None-Match"), self.headers.get("If-Modified-Since"))
+        same = sent == (etag, None) if mode == "etag" else sent == (None, modified) if mode == "time" else False
+        self.send_response(304 if same else 200)
+        if mode in ("etag", "odd"):
+            self.send_header("ETag", etag)
+        if mode == "time":
+            self.send_header("Last-Modified", modified)
+        self.end_headers()
+        if not same:
+            self.wfile.write(body)
+        open(root + "/log", "a").write("304\n" if same else "200\n")
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer(("127.0.0.1", 18085), Lists).serve_forever()' "$t/cond" &
+        local cond_pid=$! cache="$t/fw/config/huge_blocklists/cache" conf_file="$t/fw/config/unbound_local/c.conf"
+        cp "$t/www/a.txt" "$t/cond/c.txt"
+        echo etag > "$t/cond/mode"
+        echo "c|http://127.0.0.1:18085/c.txt|c.conf" > "$t/fw/config/blocklists.env"
+        sleep 0.5
+        # answers ARGS... - run the update, print the server's answer and the exit status.
+        answers() { : > "$t/cond/log"; iscript "$@"; echo "$(tr '\n' ' ' < "$t/cond/log")$?"; }
+        check "unchanged: the first run downloads" [ "$(answers)" == "200 0" ]
+        cp "$conf_file" "$t/cond/first.conf"
+        check "unchanged: the next one does not" [ "$(answers --progress)" == "304 0" ]
+        check "unchanged: says so, also to other tools" \
+            bash -c "grep -q 'c: 300 domains, not changed since the last download' '$t/out' && grep -q '\"state\":\"ok\",\"domains\":300,\"prev\":300,\"unchanged\":1' '$t/out'"
+        check "unchanged: list stays as it is, and counts as updated" \
+            bash -c "cmp -s '$conf_file' '$t/cond/first.conf' && grep -q '^c|[1-9][0-9]*|300|[0-9]*|ok' '$t/fw/config/huge_blocklists/state'"
+        echo "0.0.0.0 more.example" >> "$t/cond/c.txt"
+        check "unchanged: a change is downloaded" [ "$(answers)" == "200 0" ]
+        check "unchanged: and installed" grep -q more.example "$conf_file"
+        check "unchanged: then no download again" [ "$(answers)" == "304 0" ]
+        check "unchanged: --force downloads" [ "$(answers --force)" == "200 0" ]
+        check "unchanged: --only downloads" [ "$(answers --only c)" == "200 0" ]
+        check "unchanged: another ALLOW_TLD downloads" [ "$(IENV=ALLOW_TLD=true answers)" == "200 0" ]
+        answers > /dev/null
+        touch -d '6 days ago' "$cache/c.tag"
+        check "unchanged: 6 days after the last download still none" [ "$(answers)" == "304 0" ]
+        check "unchanged: which is remembered" [ -n "$(find "$cache/c.tag" -mtime +5)" ]
+        touch -d '7 days ago' "$cache/c.tag"
+        check "unchanged: a full download once a week" [ "$(answers)" == "200 0" ]
+        rm "$cache/c.domains"
+        check "unchanged: a lost copy is downloaded" [ "$(answers)" == "200 0" ]
+        cp "$t/cond/c.txt" "$t/cond/d.txt"
+        sed -i 's/c\.txt/d.txt/' "$t/fw/config/blocklists.env"
+        check "unchanged: another URL is downloaded, even with the same ETag" [ "$(answers)" == "200 0" ]
+        # Last-Modified alone: not trusted while the file is younger than a minute.
+        echo time > "$t/cond/mode"
+        check "unchanged by time: first run downloads" [ "$(answers)" == "200 0" ]
+        check "unchanged by time: a file that just changed is downloaded again" [ "$(answers)" == "200 0" ]
+        touch -d '2 hours ago' "$t/cond/d.txt"
+        answers > /dev/null
+        check "unchanged by time: an older one is not" [ "$(answers)" == "304 0" ]
+        echo odd > "$t/cond/mode"
+        touch "$t/cond/d.txt"
+        check "unchanged: an ETag that is none is not used" bash -c "[ '$(answers)' == '200 0' ] && [ ! -e '$cache/c.tag' ]"
+        check "unchanged: no header files left" [ -z "$(find "$t/fw" -name '*.head')" ]
+        kill "$cond_pid" 2> /dev/null; wait "$cond_pid" 2> /dev/null
+        rm -rf "$t/fw/config/huge_blocklists" "$conf_file" "$t/fw/config/blocklists.env"
+    fi
+
     # --- --check-url ----------------------------------------------------------
     iscript --check-url "http://127.0.0.1:$port/a.txt"; rc=$?
     check "check-url: a good list is usable (exit 0)" [ "$rc" -eq 0 ]
@@ -1520,7 +1597,71 @@ EOF
     kill "$hook_pid" 2> /dev/null
 }
 
+# Runs --self-update against a made-up GitHub: github_api and capped_curl are replaced.
+# shellcheck disable=SC2317,SC2329  # functions called by self_update or through check
+self_update_tests() {
+    local t before
+    echo "# Self-update"
+    t=$(mktemp -d)
+    (
+        # unit_tests has sourced the script already.
+        mkdir "$t/dir"
+        printf '#!/bin/bash\nreadonly SCRIPT_VERSION="%s"\n' "$SCRIPT_VERSION" > "$t/dir/update_dns.sh"
+        chmod 750 "$t/dir/update_dns.sh"
+        before=$(cat "$t/dir/update_dns.sh")
+        script_path() { echo "$t/dir/update_dns.sh"; }
+        github_api() {
+            case "$1" in
+                releases/latest) [[ -n "$TAG" ]] || { echo "curl: (6) Could not resolve host"; return 6; }
+                                 printf '{\n  "url": "x",\n  "tag_name": "%s"\n}\n' "$TAG" ;;
+                "contents/update_dns.sh?ref=v99.0.1") printf '{"name":"s","sha":"%s","size":1}' "$SHA" ;;
+                *) return 22 ;;
+            esac
+        }
+        # The new version arrives in the file after -o.
+        capped_curl() { while [[ "$1" != -o ]]; do shift; done; cp "$t/release" "$2"; }
+        # attempt EXPECTED_TEXT - self_update in a subshell says EXPECTED_TEXT.
+        attempt() { grep -qF -- "$1" <<< "$( (trap cleanup EXIT; self_update) 2>&1)"; }
+        same() { [[ "$(cat "$t/dir/update_dns.sh")" == "$before" ]]; }
+
+        TAG="" SHA=""
+        check "self-update: GitHub can't be reached" attempt "Could not ask GitHub for the newest release: curl: (6)"
+        TAG="v$SCRIPT_VERSION"
+        check "self-update: the newest already" attempt "Nothing to do"
+        TAG=v1.0.0
+        check "self-update: never to an older one" attempt "Nothing to do"
+        TAG=v99.0.1
+        printf '#!/bin/bash\nreadonly SCRIPT_VERSION="99.0.1"\n' > "$t/release"
+        check "self-update: git's checksum" [ "$(blob_id "$t/release")" == "$(git hash-object "$t/release" 2>/dev/null || blob_id "$t/release")" ]
+        SHA=0123456789012345678901234567890123456789
+        check "self-update: wrong checksum" attempt "does not match GitHub's checksum"
+        SHA=""
+        check "self-update: no checksum" attempt "does not match GitHub's checksum"
+        printf 'readonly SCRIPT_VERSION="99.0.1"\nif\n' > "$t/release"
+        SHA=$(blob_id "$t/release")
+        check "self-update: not valid bash" attempt "does not contain a valid script"
+        printf 'readonly SCRIPT_VERSION="98.0.0"\n' > "$t/release"
+        SHA=$(blob_id "$t/release")
+        check "self-update: another version than the release" attempt "does not contain a valid script"
+        check "self-update: refused, so unchanged" same
+        check "self-update: and nothing left behind" [ "$(ls -A "$t/dir")" == update_dns.sh ]
+        printf '#!/bin/bash\nreadonly SCRIPT_VERSION="99.0.1"\n' > "$t/release"
+        SHA=$(blob_id "$t/release")
+        check "self-update: done" attempt "Updated $t/dir/update_dns.sh to 99.0.1"
+        check "self-update: new version in place" cmp -s "$t/release" "$t/dir/update_dns.sh"
+        check "self-update: mode kept" [ "$(stat -c %a "$t/dir/update_dns.sh")" == 750 ]
+        check "self-update: old version kept" [ "$(cat "$t/dir/update_dns.sh.previous")" == "$before" ]
+        check "self-update: no other files" [ "$(find "$t/dir" -type f | wc -l)" -eq 2 ]
+        mkdir "$t/dir/.git"
+        check "self-update: not in a git checkout" attempt "part of a git checkout"
+        echo "$PASS $FAIL" > "$t/counts"
+    )
+    read -r PASS FAIL < "$t/counts" || fail "self-update tests stopped early"
+    rm -rf "$t"
+}
+
 unit_tests
+self_update_tests
 interface_tests
 [[ "$MODE" == "unit" ]] || e2e_tests
 
