@@ -660,6 +660,7 @@ Then protect it and send a test message:
 | `NOTIFY_KIND` | `ntfy` | `ntfy`, or `webhook` for a JSON POST with `key`, `title`, `message`, `state` (`firing` or `resolved`) and `source` |
 | `NOTIFY_TOKEN` | none | Sent as `Authorization: Bearer ...`, if your server needs one |
 | `NOTIFY_COOLDOWN_HOURS` | `20` | A problem that lasts is sent again after this many hours (1-720), so a daily run repeats it once a day |
+| `NOTIFY_NAME` | none | With [several Firewallas](#several-firewallas): this one's name. The title becomes `Firewalla (Office): ...`, and the webhook JSON gets a `firewalla` field. Up to 32 letters, digits, spaces and `. _ ' ( ) -` (script 3.5.0+) |
 
 | Alert (`key`) | When |
 | :--- | :--- |
@@ -673,6 +674,14 @@ Then protect it and send a test message:
 - `--status` and the log show only the server, not the topic or the token. Redirects are not followed; use the final address.
 - If DNS on the Firewalla itself is down, a message to a server on the internet can't leave. It is tried again by the next scheduled run.
 - blocktop with `LIST_MANAGE=on` sends the same alerts. Use one of the two, or set `NOTIFY_LISTS=off` in blocktop.
+
+### Several Firewallas
+
+The script takes care of the box it runs on and knows nothing about others. Install it on each one, with its own `blocklists.env`, schedule and alerts:
+
+- **Same lists everywhere?** Copy `blocklists.env` over and run the script there. Check the [hardware tier](#4-hardware-tiers--memory) of the smaller box first.
+- **Alerts:** give each box a `NOTIFY_NAME`, or messages to the same topic look alike.
+- **Dashboard:** one blocktop (v2.8.0+) shows them all, see [below](#working-with-firewalla-unbound-blocktop).
 
 ### Monitor Memory Usage
 
@@ -737,7 +746,9 @@ How blocktop uses what this script writes:
 - **`DEDUPE=true` (default):** each domain is in only one file, the first list in `blocklists.env` that has it. blocktop's numbers are then "what each list adds in your order". To see what a list catches on its own, move it to the top for a day. With `DEDUPE=false`, blocktop shows overlaps, and credits the file that sorts last, because Unbound uses the last definition of a zone. That is file-name order, not `blocklists.env` order.
 - `BLOCK_ACTION` `always_null`, `always_nxdomain` and `always_refuse` all count as blocks.
 - RPZ-format lists are converted to `local-zone` files here, so blocktop attributes them like any other list. blocktop does not read RPZ zones you load into Unbound yourself (`rpz:` clauses).
-- Big lists are fine: blocktop streams the zones into its database in batches (its container has a 256 MB memory limit) and skips files over its `LIST_MAX_MB` (256 MB).
+- Big lists are fine: blocktop streams the zones into its database in batches (its container has a 256 MB memory limit, for one Firewalla) and skips files over its `LIST_MAX_MB` (256 MB).
+
+**Several Firewallas (blocktop v2.8.0+):** `FW2_HOST` and so on add more boxes to one blocktop, and `w` switches between them. Lists, blocks and, with `LIST_MANAGE=on`, changes are separate for each: an edit or update goes to the Firewalla on screen, never to all. If the script or `blocklists.env` is somewhere else on one of them, set `FW2_LIST_SCRIPT` or `FW2_LIST_ENV_FILE`; `FW2_LIST_MANAGE=off` leaves one out. See [Several Firewallas](https://github.com/upmcplanetracker/firewalla-unbound-blocktop/blob/main/docs/CONFIG.md#several-firewallas).
 
 Setup and details: blocktop's [README](https://github.com/upmcplanetracker/firewalla-unbound-blocktop#readme) and [Blocklists doc](https://github.com/upmcplanetracker/firewalla-unbound-blocktop/blob/main/docs/BLOCKLISTS.md).
 
