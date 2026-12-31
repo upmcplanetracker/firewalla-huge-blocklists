@@ -1500,6 +1500,25 @@ PYEOF
     check "alerts: --status shows the server, not the topic or token" \
         bash -c "grep -q '^Alerts:     ntfy to http://127.0.0.1:$hport, repeated after 20 h$' '$t/out' && ! grep -qE 'secret|tk_abc' '$t/out'"
 
+    # Several Firewallas: the name says which one it is.
+    echo "NOTIFY_NAME = \"Dad's office (2)\"" >> "$conf"
+    iscript --test-notify; rc=$?
+    check "alerts: the title has the name" [ "$rc:$(messages)" == "0:Firewalla (Dad's office (2)): test from update_dns.sh/default" ]
+    IENV="NOTIFY_KIND=webhook" iscript --test-notify
+    messages > /dev/null
+    last_body > "$t/body.json"
+    check "alerts: the webhook JSON has it too" \
+        jcheck "$t/body.json" "d['firewalla']==\"Dad's office (2)\" and d['title'].startswith('Firewalla (Dad') and d['source']=='update_dns.sh'"
+    sed -i 's/^NOTIFY_NAME.*/NOTIFY_NAME=a: "b", c/' "$conf"
+    iscript --test-notify; rc=$?
+    check "alerts: a name that can't be used is left out, the message still goes" \
+        bash -c "[ '$rc:$(messages)' == '0:Firewalla: test from update_dns.sh/default' ] && grep -q 'WARNING: NOTIFY_NAME' '$t/out'"
+    sed -i '/^NOTIFY_NAME/d' "$conf"
+    IENV="NOTIFY_KIND=webhook" iscript --test-notify
+    messages > /dev/null
+    last_body > "$t/body.json"
+    check "alerts: no name, no field" jcheck "$t/body.json" "'firewalla' not in d"
+
     # Everything secret stays off the command line and out of the log.
     cat > "$t/bin/curl" << EOF
 #!/bin/bash
